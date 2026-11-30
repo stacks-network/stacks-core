@@ -472,6 +472,27 @@ impl PruneStats {
     }
 }
 
+/// The states of a block whose header height is known to be right: the node has validated the
+/// block ([`BlockState::LocallyAccepted`], [`BlockState::PreCommitted`]) or the signer set has
+/// accepted it ([`BlockState::GloballyAccepted`]). The height of a block in any other state is
+/// treated as unchecked. That includes a block the node found valid but this signer did not
+/// commit to (a sibling of a block it is already committed to), which stays
+/// [`BlockState::Unprocessed`].
+const HEIGHT_VALIDATED_STATES: [BlockState; 3] = [
+    BlockState::LocallyAccepted,
+    BlockState::PreCommitted,
+    BlockState::GloballyAccepted,
+];
+
+/// [`HEIGHT_VALIDATED_STATES`] as the body of a SQL `IN (...)` list
+fn height_validated_states_sql() -> String {
+    HEIGHT_VALIDATED_STATES
+        .iter()
+        .map(|state| format!("'{state}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// One pruning pass over the signer db (run by [`SignerDb::prune`]), in a single `IMMEDIATE`
 /// transaction: [`PruneTx::begin`] places the fork horizon, [`PruneTx::execute`] removes what
 /// lies behind it and [`PruneTx::commit`] keeps the result. Dropping it before the commit rolls
@@ -490,17 +511,23 @@ impl PruneStats {
 /// be found within a further [`PruneParams::fork_depth`] burn blocks (e.g. a fresh database or a
 /// signer that was offline), the pass removes nothing.
 ///
-/// A block is removed only if all of these rules hold:
-/// 1. it is below the lowest accepted height of the tenure in charge at the horizon (the cutoff),
-/// 2. no block of its tenure is at or above the cutoff: a tenure becomes removable only as a
+/// The height of a stored block is read from its header. It is only known to be right once
+/// the node has validated the block or the signer set has accepted it (see
+/// [`HEIGHT_VALIDATED_STATES`]): a proposal is stored before the node checks it and stays
+/// stored when it is rejected, so the height of any other block is unchecked and is never
+/// used to keep anything.
+///
+/// A block is removed only if both of these rules hold:
+/// 1. no block of its tenure with a validated height is at or above the lowest accepted height
+///    of the tenure in charge at the horizon (the cutoff): a tenure becomes removable only as a
 ///    whole, though its blocks may take several passes, oldest first, and an older tenure still
 ///    producing blocks (e.g. extended after a failover) is kept,
-/// 3. its tenure is known to be elected before the tenure in charge (its burn block is recorded
+/// 2. its tenure is known to be elected before the tenure in charge (its burn block is recorded
 ///    below the burn block of the tenure in charge), or its election is unknown (no burn block
 ///    recorded, e.g. a database started mid-tenure) and its last activity is before the orphan
 ///    cutoff.
 ///
-/// Rule 3 is what keeps recent tenures; the Stacks heights alone cannot. The tenure in charge is
+/// Rule 2 is what keeps recent tenures; the Stacks heights alone cannot. The tenure in charge is
 /// not known to be canonical: after a Bitcoin reorg, a tenure of the orphaned branch keeps its
 /// accepted blocks and may be the one found at the horizon, with a cutoff above the heights of
 /// the replacement branch, up to its tip.
@@ -627,7 +654,7 @@ impl<'a> PruneTx<'a> {
     }
 
     /// Remove at most one batch of blocks, each together with its per-block rows. See [`PruneTx`]
-    /// for the three conditions a block must meet. Blocks of tenures with a known election go
+    /// for the two rules a block must meet. Blocks of tenures with a known election go
     /// first; tenures with an unknown election take what is left of the batch. Either way, a
     /// tenure loses its oldest blocks first.
     fn prune_blocks(&mut self) -> Result<(), DBError> {
@@ -673,20 +700,20 @@ impl<'a> PruneTx<'a> {
     /// keyed by consensus hash, whose records a schema migration dropped). `CROSS JOIN` keeps
     /// `burn_blocks` as the outer loop: left to itself, SQLite walks every block below the cutoff
     /// instead. The whole-tenure check refers to the burn block only, so it runs once per tenure.
-    /// Rule 1 is implied by rule 2, but narrows each tenure's blocks.
     fn known_election_blocks(&self) -> Result<Vec<String>, DBError> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(&format!(
             "SELECT b.signer_signature_hash FROM burn_blocks bb
              CROSS JOIN blocks b
              WHERE b.consensus_hash = bb.consensus_hash
                AND bb.block_height < ?2
-               AND b.stacks_height < ?1
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = bb.consensus_hash
+                                 AND t.state IN ({validated})
                                  AND t.stacks_height >= ?1)
              ORDER BY bb.block_height ASC, b.stacks_height ASC
              LIMIT ?3",
-        )?;
+            validated = height_validated_states_sql()
+        ))?;
         let rows = stmt.query_map(
             params![
                 self.cutoff,
@@ -698,11 +725,14 @@ impl<'a> PruneTx<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The tenures with an unknown election that are removable: every block below the cutoff,
-    /// no burn block recorded, and no activity at or after the orphan cutoff.
+    /// The tenures with an unknown election that are removable: no block with a validated height
+    /// at or above the cutoff, no burn block recorded, and no activity at or after the orphan
+    /// cutoff.
     ///
-    /// Each tenure is checked once, not once per block. Candidates come from the blocks below the
-    /// cutoff, which the scan reads from an index alone. Their blocks are fetched separately (see
+    /// Each tenure is checked once, not once per block. The `candidates` filter decides nothing
+    /// (a tenure it leaves out fails the checks anyway): it only spares those checks for a
+    /// tenure whose blocks all have a validated height at or above the cutoff, and the scan
+    /// reads it from an index alone. The blocks of a tenure are fetched separately (see
     /// [`Self::tenure_blocks`]): selecting them in the same statement makes SQLite scan every
     /// block to test its tenure, even when no tenure has expired.
     ///
@@ -717,15 +747,17 @@ impl<'a> PruneTx<'a> {
     /// consensus_hash)` would save little, but would have to be built over the whole table of a
     /// large database when it upgrades, and updated on every block write.
     fn expired_unknown_elections(&self) -> Result<Vec<String>, DBError> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(&format!(
             "WITH candidates AS MATERIALIZED (
-                 SELECT DISTINCT consensus_hash FROM blocks WHERE stacks_height < ?1
+                 SELECT DISTINCT consensus_hash FROM blocks
+                 WHERE stacks_height < ?1 OR state NOT IN ({validated})
              )
              SELECT c.consensus_hash FROM candidates c
              WHERE NOT EXISTS (SELECT 1 FROM burn_blocks bb
                                WHERE bb.consensus_hash = c.consensus_hash)
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = c.consensus_hash
+                                 AND t.state IN ({validated})
                                  AND t.stacks_height >= ?1)
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = c.consensus_hash
@@ -737,7 +769,8 @@ impl<'a> PruneTx<'a> {
                                WHERE ta.consensus_hash = c.consensus_hash
                                  AND ta.last_activity_time >= ?2)
              LIMIT ?3",
-        )?;
+            validated = height_validated_states_sql()
+        ))?;
         let rows = stmt.query_map(
             params![
                 self.cutoff,
@@ -3716,6 +3749,91 @@ pub mod tests {
         assert_eq!(stats.blocks, 4);
         assert!(db.block_lookup(&reorging).unwrap().is_some());
         assert!(db.block_lookup(&low_claim).unwrap().is_some());
+    }
+
+    #[test]
+    fn test_prune_ignores_heights_the_node_never_validated() {
+        // The height of a proposal the node has not validated, or has rejected, is unchecked:
+        // it does not keep its tenure, and the block goes with the tenure.
+        for state in [
+            BlockState::Unprocessed,
+            BlockState::LocallyRejected,
+            BlockState::GloballyRejected,
+        ] {
+            let mut db = SignerDb::new(tmp_db_path()).unwrap();
+            let hashes = prune_test_seed_data(&mut db);
+            // In tenure A (elected at 50, before the tenure in charge): one above the cutoff,
+            // one at the cutoff itself, and one below it
+            let above = prune_test_insert_stx_block(&mut db, 50, 1_000, state);
+            let at_cutoff = prune_test_insert_stx_block(&mut db, 50, 5, state);
+            let below = prune_test_insert_stx_block(&mut db, 50, 3, state);
+
+            while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+            for hash in [&above, &at_cutoff, &below, &hashes[0], &hashes[1]] {
+                assert!(db.block_lookup(hash).unwrap().is_none(), "{state}");
+                assert!(db.get_block_signatures(hash).unwrap().is_empty(), "{state}");
+            }
+            // Only the tenure in charge and the tip's tenure are left, as without the proposals
+            assert_eq!(prune_test_table_count(&db, "blocks"), 4, "{state}");
+            assert!(db.get_burn_block_by_ch(&prune_test_ch(50)).is_err());
+        }
+    }
+
+    #[test]
+    fn test_prune_keeps_tenures_with_a_validated_height_at_or_above_the_cutoff() {
+        // An older tenure still producing blocks is kept as a whole, on the strength of a
+        // height the node validated or the signer set accepted.
+        for state in HEIGHT_VALIDATED_STATES {
+            let mut db = SignerDb::new(tmp_db_path()).unwrap();
+            let hashes = prune_test_seed_data(&mut db);
+            let validated = prune_test_insert_stx_block(&mut db, 50, 5, state);
+            // kept with its tenure, whatever its own height
+            let unvalidated =
+                prune_test_insert_stx_block(&mut db, 50, 1_000, BlockState::GloballyRejected);
+
+            while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+            for hash in [&validated, &unvalidated, &hashes[0], &hashes[1]] {
+                assert!(db.block_lookup(hash).unwrap().is_some(), "{state}");
+            }
+            // while tenure B, which has nothing at or above the cutoff, still goes
+            for hash in &hashes[2..4] {
+                assert!(db.block_lookup(hash).unwrap().is_none(), "{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_prune_ignores_unvalidated_heights_of_unknown_elections() {
+        // The same rule for a tenure whose burn block this signer never recorded, which is
+        // removed by age: an unchecked height neither keeps it nor hides it from the scan.
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        prune_test_seed_data(&mut db);
+        let anchor = 1_000_000u64;
+        prune_test_set_burn_block_times(&db, anchor);
+        let old = anchor - prune_test_params(1).orphaned_update_max_age.as_secs() - 1;
+
+        // A tenure with nothing but a rejected proposal above the cutoff
+        let only_rejected =
+            prune_test_insert_stx_block(&mut db, 10_000, 1_000, BlockState::GloballyRejected);
+        // A tenure with an accepted block below the cutoff and such a proposal
+        let accepted =
+            prune_test_insert_stx_block(&mut db, 10_001, 2, BlockState::GloballyAccepted);
+        let rejected =
+            prune_test_insert_stx_block(&mut db, 10_001, 1_000, BlockState::LocallyRejected);
+        // A tenure with a validated height above the cutoff stays, however old its activity
+        let kept = prune_test_insert_stx_block(&mut db, 10_002, 9, BlockState::LocallyAccepted);
+        for hash in [&only_rejected, &accepted, &rejected, &kept] {
+            prune_test_set_old_activity(&mut db, hash, old);
+        }
+
+        while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+        for hash in [&only_rejected, &accepted, &rejected] {
+            assert!(db.block_lookup(hash).unwrap().is_none());
+        }
+        assert!(db.block_lookup(&kept).unwrap().is_some());
     }
 
     #[test]
