@@ -484,6 +484,34 @@ const HEIGHT_VALIDATED_STATES: [BlockState; 3] = [
     BlockState::GloballyAccepted,
 ];
 
+/// The tables that hold rows per block, keyed by `signer_signature_hash`, besides `blocks`
+/// itself. Their rows are removed together with the block.
+const PER_BLOCK_TABLES: [&str; 4] = [
+    "block_signatures",
+    "block_pre_commits",
+    "block_rejection_signer_addrs",
+    "block_validations_pending",
+];
+
+/// Remove a block together with its rows in [`PER_BLOCK_TABLES`]. Returns the number of rows
+/// removed from `blocks` (0 or 1) and from the per-block tables.
+fn delete_block(conn: &Connection, hash: &str) -> Result<(u64, u64), DBError> {
+    let count = |removed: usize| u64::try_from(removed).unwrap_or(u64::MAX);
+    let mut per_block_rows = 0u64;
+    for table in PER_BLOCK_TABLES {
+        let removed = conn.execute(
+            &format!("DELETE FROM {table} WHERE signer_signature_hash = ?1"),
+            params![hash],
+        )?;
+        per_block_rows = per_block_rows.saturating_add(count(removed));
+    }
+    let removed = conn.execute(
+        "DELETE FROM blocks WHERE signer_signature_hash = ?1",
+        params![hash],
+    )?;
+    Ok((count(removed), per_block_rows))
+}
+
 /// [`HEIGHT_VALIDATED_STATES`] as the body of a SQL `IN (...)` list
 fn height_validated_states_sql() -> String {
     HEIGHT_VALIDATED_STATES
@@ -670,23 +698,9 @@ impl<'a> PruneTx<'a> {
             }
         }
         for hash in &hashes {
-            for table in [
-                "block_signatures",
-                "block_pre_commits",
-                "block_rejection_signer_addrs",
-                "block_validations_pending",
-            ] {
-                let removed = self.tx.execute(
-                    &format!("DELETE FROM {table} WHERE signer_signature_hash = ?1"),
-                    params![hash],
-                )?;
-                self.stats.block_rows = self.stats.block_rows.saturating_add(Self::count(removed));
-            }
-            let removed = self.tx.execute(
-                "DELETE FROM blocks WHERE signer_signature_hash = ?1",
-                params![hash],
-            )?;
-            self.stats.blocks = self.stats.blocks.saturating_add(Self::count(removed));
+            let (blocks, per_block_rows) = delete_block(&self.tx, hash)?;
+            self.stats.blocks = self.stats.blocks.saturating_add(blocks);
+            self.stats.block_rows = self.stats.block_rows.saturating_add(per_block_rows);
         }
         Ok(())
     }
@@ -2597,6 +2611,60 @@ impl SignerDb {
         Ok(())
     }
 
+    /// Keep at most `max` uncommitted proposals of `tenure`, removing the oldest ones beyond
+    /// that together with their per-block rows. Returns the number of blocks removed.
+    ///
+    /// A proposal is stored before the node validates it and stays stored when it is rejected,
+    /// and only the latest few of a tenure are ever referred to again. An uncommitted proposal
+    /// is a block that neither this signer nor the signer set has endorsed: its state is not
+    /// one of [`HEIGHT_VALIDATED_STATES`] and it has no approval or signature time. The node
+    /// may have found it valid: a sibling of a block this signer is already committed to is
+    /// validated but not committed to, and counts like the rest. Nothing this signer committed
+    /// to is ever removed here.
+    ///
+    /// What a removed row held is the decision on that proposal, including the node's verdict
+    /// if it had one. If the same block is proposed again it is judged afresh, and validated
+    /// by the node again.
+    ///
+    /// `protected` is left alone and not counted: the proposal the node is validating right
+    /// now, whose response must still find its row.
+    pub fn evict_uncommitted_proposals(
+        &mut self,
+        tenure: &ConsensusHash,
+        max: u64,
+        protected: Option<&Sha512Trunc256Sum>,
+    ) -> Result<u64, DBError> {
+        // No block has an empty hash, so without a protected proposal `!= ?2` excludes nothing
+        let protected = protected.map(|hash| hash.to_string()).unwrap_or_default();
+        let tx = tx_begin_immediate(&mut self.db)?;
+        let hashes: Vec<String> = {
+            // Newest first, skipping the `max` that are kept: `LIMIT -1` is SQLite for no
+            // limit, which `OFFSET` cannot be written without
+            let mut stmt = tx.prepare(&format!(
+                "SELECT signer_signature_hash FROM blocks
+                 WHERE consensus_hash = ?1
+                   AND state NOT IN ({validated})
+                   AND signed_self IS NULL AND signed_group IS NULL AND approved_time IS NULL
+                   AND signer_signature_hash != ?2
+                 ORDER BY proposed_time DESC, rowid DESC
+                 LIMIT -1 OFFSET ?3",
+                validated = height_validated_states_sql()
+            ))?;
+            let rows = stmt.query_map(
+                params![tenure.to_hex(), protected, u64_to_sql(max)?],
+                |row| row.get(0),
+            )?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut removed = 0u64;
+        for hash in &hashes {
+            let (blocks, _) = delete_block(&tx, hash)?;
+            removed = removed.saturating_add(blocks);
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// Determine if there are any unprocessed blocks
     pub fn has_unprocessed_blocks(&self, reward_cycle: u64) -> Result<bool, DBError> {
         let query = "SELECT block_info FROM blocks WHERE reward_cycle = ?1 AND state = ?2 LIMIT 1";
@@ -3834,6 +3902,160 @@ pub mod tests {
             assert!(db.block_lookup(hash).unwrap().is_none());
         }
         assert!(db.block_lookup(&kept).unwrap().is_some());
+    }
+
+    /// Store a proposal of the tenure elected at `sortition`, proposed at `proposed_time`, after
+    /// `shape` has set its state, with one row in each per-block table
+    fn evict_test_insert(
+        db: &mut SignerDb,
+        sortition: u64,
+        proposed_time: u64,
+        shape: impl FnOnce(&mut BlockInfo),
+    ) -> Sha512Trunc256Sum {
+        let (mut block_info, _) = create_block_override(|b| {
+            b.block.header.consensus_hash = prune_test_ch(sortition);
+            // distinct blocks
+            b.block.header.chain_length = 1_000 + proposed_time;
+        });
+        block_info.proposed_time = proposed_time;
+        shape(&mut block_info);
+        db.insert_block(&block_info).unwrap();
+        let hash = block_info.signer_signature_hash();
+        let signer = StacksAddress::p2pkh(
+            false,
+            &StacksPublicKey::from_private(&StacksPrivateKey::random()),
+        );
+        db.add_block_signature(&hash, &signer, &MessageSignature::empty())
+            .unwrap();
+        db.add_block_pre_commit(&hash, &signer).unwrap();
+        // from another signer: a signer's rejection is not recorded next to its signature
+        let rejecter = StacksAddress::p2pkh(
+            false,
+            &StacksPublicKey::from_private(&StacksPrivateKey::random()),
+        );
+        db.add_block_rejection_signer_addr(&hash, &rejecter, RejectReasonPrefix::InvalidMiner)
+            .unwrap();
+        db.insert_pending_block_validation(&hash, proposed_time)
+            .unwrap();
+        hash
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_keeps_the_newest_of_the_tenure() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        // Ten proposals of one tenure, in each uncommitted state, and one of another tenure
+        let states = [
+            BlockState::Unprocessed,
+            BlockState::LocallyRejected,
+            BlockState::GloballyRejected,
+        ];
+        let hashes: Vec<_> = (0..10usize)
+            .map(|i| {
+                let state = states[i % states.len()];
+                evict_test_insert(&mut db, 50, 1_000 + i as u64, |b| b.state = state)
+            })
+            .collect();
+        let other = evict_test_insert(&mut db, 60, 1, |b| b.state = BlockState::Unprocessed);
+
+        // within the limit nothing goes
+        let tenure = prune_test_ch(50);
+        assert_eq!(
+            db.evict_uncommitted_proposals(&tenure, 10, None).unwrap(),
+            0
+        );
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 4, None).unwrap(), 6);
+
+        // the six oldest are gone with their per-block rows, the four newest are whole
+        for (i, hash) in hashes.iter().enumerate() {
+            let kept = i >= 6;
+            assert_eq!(db.block_lookup(hash).unwrap().is_some(), kept, "block {i}");
+            for table in PER_BLOCK_TABLES {
+                let count: i64 = db
+                    .db
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE signer_signature_hash = ?1"),
+                        params![hash.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, i64::from(kept), "{table} of block {i}");
+            }
+        }
+        // another tenure is not touched, and a second call has nothing left to do
+        assert!(db.block_lookup(&other).unwrap().is_some());
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 4, None).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_never_removes_a_committed_or_endorsed_block() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        // The oldest rows of the tenure: blocks in a validated state, and blocks that ended
+        // up rejected after the node found them valid or after we or the signer set signed
+        let mut kept = Vec::new();
+        for (i, state) in HEIGHT_VALIDATED_STATES.into_iter().enumerate() {
+            kept.push(evict_test_insert(&mut db, 50, i as u64, |b| {
+                b.state = state
+            }));
+        }
+        kept.push(evict_test_insert(&mut db, 50, 10, |b| {
+            b.state = BlockState::GloballyRejected;
+            b.approved_time = Some(10);
+        }));
+        kept.push(evict_test_insert(&mut db, 50, 11, |b| {
+            b.state = BlockState::GloballyRejected;
+            b.signed_self = Some(11);
+        }));
+        kept.push(evict_test_insert(&mut db, 50, 12, |b| {
+            b.state = BlockState::LocallyRejected;
+            b.signed_group = Some(12);
+        }));
+        // Newer than all of those: proposals we never committed to, though the node found
+        // them valid (siblings of a block we are committed to)
+        let uncommitted: Vec<_> = (0..3u64)
+            .map(|i| {
+                evict_test_insert(&mut db, 50, 100 + i, |b| {
+                    b.state = BlockState::Unprocessed;
+                    b.valid = Some(true);
+                })
+            })
+            .collect();
+
+        let tenure = prune_test_ch(50);
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 1, None).unwrap(), 2);
+        for hash in &kept {
+            assert!(db.block_lookup(hash).unwrap().is_some());
+        }
+        assert!(db.block_lookup(&uncommitted[2]).unwrap().is_some());
+        // even with no room at all for uncommitted proposals
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 0, None).unwrap(), 1);
+        for hash in &kept {
+            assert!(db.block_lookup(hash).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_leaves_the_protected_proposal() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        let hashes: Vec<_> = (0..5u64)
+            .map(|i| {
+                evict_test_insert(&mut db, 50, 1_000 + i, |b| {
+                    b.state = BlockState::Unprocessed
+                })
+            })
+            .collect();
+
+        // The oldest is the one the node is validating: it stays, and is not counted
+        let tenure = prune_test_ch(50);
+        assert_eq!(
+            db.evict_uncommitted_proposals(&tenure, 2, Some(&hashes[0]))
+                .unwrap(),
+            2
+        );
+        let left: Vec<_> = hashes
+            .iter()
+            .map(|hash| db.block_lookup(hash).unwrap().is_some())
+            .collect();
+        assert_eq!(left, [true, false, false, true, true]);
     }
 
     #[test]

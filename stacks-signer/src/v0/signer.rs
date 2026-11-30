@@ -73,6 +73,13 @@ pub const DEFAULT_GLOBAL_STATE_DEFER_TIMEOUT: Duration = Duration::from_secs(30)
 /// evaluated immediately, so a flood of proposals cannot grow the queue.
 const MAX_DEFERRED_PROPOSALS: usize = 16;
 
+/// Upper bound on the uncommitted block proposals kept in the signer db per tenure: those that
+/// neither this signer nor the signer set has endorsed (see
+/// `SignerDb::evict_uncommitted_proposals`), not counting the one our node is validating. A
+/// miner proposes one block at a time and replaces a rejected one, so only the latest few are
+/// ever referred to again.
+const MAX_UNCOMMITTED_PROPOSALS_PER_TENURE: u64 = 8;
+
 /// A global variable that can be used to make signers repeat their proposal
 /// response if their public key is in the provided list
 #[cfg(any(test, feature = "testing"))]
@@ -2513,12 +2520,40 @@ impl Signer {
             self.signer_db
                 .insert_block(&block_info)
                 .unwrap_or_else(|e| self.handle_insert_block_error(e));
+            self.evict_excess_uncommitted_proposals(&block_info.block.header.consensus_hash);
             self.process_pending_responses_for_block(
                 stacks_client,
                 sortition_state,
                 &mut block_info,
                 pending_responses,
             );
+        }
+    }
+
+    /// Keep the uncommitted proposals stored for `tenure` within
+    /// [`MAX_UNCOMMITTED_PROPOSALS_PER_TENURE`], removing the oldest beyond it. Called after a
+    /// new proposal is stored. The proposal our node is validating is never removed.
+    fn evict_excess_uncommitted_proposals(&mut self, tenure: &ConsensusHash) {
+        let submitted = self
+            .submitted_block_proposal
+            .as_ref()
+            .map(|(hash, _)| hash.clone());
+        match self.signer_db.evict_uncommitted_proposals(
+            tenure,
+            MAX_UNCOMMITTED_PROPOSALS_PER_TENURE,
+            submitted.as_ref(),
+        ) {
+            Ok(0) => {}
+            Ok(removed) => warn!(
+                "{self}: Removed the oldest uncommitted block proposals of a tenure holding more than the limit";
+                "consensus_hash" => %tenure,
+                "removed" => removed,
+                "limit" => MAX_UNCOMMITTED_PROPOSALS_PER_TENURE,
+            ),
+            Err(e) => warn!(
+                "{self}: Failed to remove excess uncommitted block proposals: {e:?}";
+                "consensus_hash" => %tenure,
+            ),
         }
     }
 
