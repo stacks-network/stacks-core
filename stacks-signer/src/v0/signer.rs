@@ -2544,7 +2544,7 @@ impl Signer {
             submitted.as_ref(),
         ) {
             Ok(0) => {}
-            Ok(removed) => warn!(
+            Ok(removed) => info!(
                 "{self}: Removed the oldest uncommitted block proposals of a tenure holding more than the limit";
                 "consensus_hash" => %tenure,
                 "removed" => removed,

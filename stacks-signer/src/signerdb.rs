@@ -484,6 +484,15 @@ const HEIGHT_VALIDATED_STATES: [BlockState; 3] = [
     BlockState::GloballyAccepted,
 ];
 
+/// Every other state: the complement of [`HEIGHT_VALIDATED_STATES`]. Listed so that a query for
+/// these blocks can name the states it wants: SQLite searches an index on `state` for
+/// `state IN (...)`, but not for `state NOT IN (...)`.
+const HEIGHT_UNCHECKED_STATES: [BlockState; 3] = [
+    BlockState::Unprocessed,
+    BlockState::LocallyRejected,
+    BlockState::GloballyRejected,
+];
+
 /// The tables that hold rows per block, keyed by `signer_signature_hash`, besides `blocks`
 /// itself. Their rows are removed together with the block.
 const PER_BLOCK_TABLES: [&str; 4] = [
@@ -512,9 +521,9 @@ fn delete_block(conn: &Connection, hash: &str) -> Result<(u64, u64), DBError> {
     Ok((count(removed), per_block_rows))
 }
 
-/// [`HEIGHT_VALIDATED_STATES`] as the body of a SQL `IN (...)` list
-fn height_validated_states_sql() -> String {
-    HEIGHT_VALIDATED_STATES
+/// `states` as the body of a SQL `IN (...)` list
+fn states_sql(states: &[BlockState]) -> String {
+    states
         .iter()
         .map(|state| format!("'{state}'"))
         .collect::<Vec<_>>()
@@ -726,7 +735,7 @@ impl<'a> PruneTx<'a> {
                                  AND t.stacks_height >= ?1)
              ORDER BY bb.block_height ASC, b.stacks_height ASC
              LIMIT ?3",
-            validated = height_validated_states_sql()
+            validated = states_sql(&HEIGHT_VALIDATED_STATES)
         ))?;
         let rows = stmt.query_map(
             params![
@@ -783,7 +792,7 @@ impl<'a> PruneTx<'a> {
                                WHERE ta.consensus_hash = c.consensus_hash
                                  AND ta.last_activity_time >= ?2)
              LIMIT ?3",
-            validated = height_validated_states_sql()
+            validated = states_sql(&HEIGHT_VALIDATED_STATES)
         ))?;
         let rows = stmt.query_map(
             params![
@@ -2616,8 +2625,8 @@ impl SignerDb {
     ///
     /// A proposal is stored before the node validates it and stays stored when it is rejected,
     /// and only the latest few of a tenure are ever referred to again. An uncommitted proposal
-    /// is a block that neither this signer nor the signer set has endorsed: its state is not
-    /// one of [`HEIGHT_VALIDATED_STATES`] and it has no approval or signature time. The node
+    /// is a block that neither this signer nor the signer set has endorsed: its state is one
+    /// of [`HEIGHT_UNCHECKED_STATES`] and it has no approval or signature time. The node
     /// may have found it valid: a sibling of a block this signer is already committed to is
     /// validated but not committed to, and counts like the rest. Nothing this signer committed
     /// to is ever removed here.
@@ -2639,16 +2648,17 @@ impl SignerDb {
         let tx = tx_begin_immediate(&mut self.db)?;
         let hashes: Vec<String> = {
             // Newest first, skipping the `max` that are kept: `LIMIT -1` is SQLite for no
-            // limit, which `OFFSET` cannot be written without
+            // limit, which `OFFSET` cannot be written without. The states are named, not
+            // excluded, so that only the tenure's uncommitted rows are read from the table.
             let mut stmt = tx.prepare(&format!(
                 "SELECT signer_signature_hash FROM blocks
                  WHERE consensus_hash = ?1
-                   AND state NOT IN ({validated})
+                   AND state IN ({unchecked})
                    AND signed_self IS NULL AND signed_group IS NULL AND approved_time IS NULL
                    AND signer_signature_hash != ?2
                  ORDER BY proposed_time DESC, rowid DESC
                  LIMIT -1 OFFSET ?3",
-                validated = height_validated_states_sql()
+                unchecked = states_sql(&HEIGHT_UNCHECKED_STATES)
             ))?;
             let rows = stmt.query_map(
                 params![tenure.to_hex(), protected, u64_to_sql(max)?],
@@ -3820,14 +3830,29 @@ pub mod tests {
     }
 
     #[test]
+    fn test_every_block_state_is_height_validated_or_unchecked() {
+        // A state in neither list would be ignored by pruning and never evicted
+        let states: Vec<_> = (0..=u8::MAX)
+            .map_while(|value| BlockState::try_from(value).ok())
+            .collect();
+        assert_eq!(
+            states.len(),
+            HEIGHT_VALIDATED_STATES.len() + HEIGHT_UNCHECKED_STATES.len()
+        );
+        for state in states {
+            assert_ne!(
+                HEIGHT_VALIDATED_STATES.contains(&state),
+                HEIGHT_UNCHECKED_STATES.contains(&state),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
     fn test_prune_ignores_heights_the_node_never_validated() {
         // The height of a proposal the node has not validated, or has rejected, is unchecked:
         // it does not keep its tenure, and the block goes with the tenure.
-        for state in [
-            BlockState::Unprocessed,
-            BlockState::LocallyRejected,
-            BlockState::GloballyRejected,
-        ] {
+        for state in HEIGHT_UNCHECKED_STATES {
             let mut db = SignerDb::new(tmp_db_path()).unwrap();
             let hashes = prune_test_seed_data(&mut db);
             // In tenure A (elected at 50, before the tenure in charge): one above the cutoff,
@@ -3944,11 +3969,7 @@ pub mod tests {
     fn test_evict_uncommitted_proposals_keeps_the_newest_of_the_tenure() {
         let mut db = SignerDb::new(tmp_db_path()).unwrap();
         // Ten proposals of one tenure, in each uncommitted state, and one of another tenure
-        let states = [
-            BlockState::Unprocessed,
-            BlockState::LocallyRejected,
-            BlockState::GloballyRejected,
-        ];
+        let states = HEIGHT_UNCHECKED_STATES;
         let hashes: Vec<_> = (0..10usize)
             .map(|i| {
                 let state = states[i % states.len()];
