@@ -1,0 +1,2 @@
+The signer now keeps at most 400 burn block timestamps reported by each other signer in its db, removing the oldest beyond that, so a signer reporting made-up burn blocks can no longer grow the table without bound.
+Signer db pruning now finds the old records of burn blocks the signer never recorded through indexes (signer db schema version 24) instead of scanning and sorting whole tables on every pass.

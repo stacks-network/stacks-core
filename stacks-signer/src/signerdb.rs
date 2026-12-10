@@ -419,6 +419,14 @@ impl BlockInfo {
 /// a missing local record.
 pub const MAX_FORK_DEPTH: u64 = 100;
 
+/// The most burn block timestamps (`burn_block_updates_received_times` rows) the signer db keeps
+/// for one signer; the oldest beyond that are removed when a new one is stored. A signer adds one
+/// per burn block it reports, the hash it reports is not checked against anything, and only the
+/// timestamps of the current and the last sortition are ever read. Pruning keeps the timestamps
+/// of at most twice [`MAX_FORK_DEPTH`] recorded burn blocks, so this is far above what a signer
+/// following the chain has within that horizon.
+pub const MAX_BURN_BLOCK_UPDATES_PER_SIGNER: u64 = 4 * MAX_FORK_DEPTH;
+
 /// The parameters of one pruning pass (see [`SignerDb::prune`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PruneParams {
@@ -594,6 +602,16 @@ struct PruneTx<'a> {
     /// What the pass has removed so far
     stats: PruneStats,
 }
+
+/// Remove at most `?2` timestamps received before `?1` whose burn block this signer never
+/// recorded, oldest first
+const PRUNE_ORPHANED_BURN_BLOCK_UPDATES: &str =
+    "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
+        SELECT u.rowid FROM burn_block_updates_received_times u
+        WHERE u.received_time < ?1
+          AND NOT EXISTS (SELECT 1 FROM burn_blocks bb
+                          WHERE bb.consensus_hash = u.burn_block_consensus_hash)
+        ORDER BY u.received_time LIMIT ?2)";
 
 impl<'a> PruneTx<'a> {
     /// Open the transaction and place the fork horizon `params.fork_depth` burn blocks below the
@@ -841,16 +859,14 @@ impl<'a> PruneTx<'a> {
         // Timestamps for a burn block this signer never recorded cannot be aged by height. They
         // are kept while a peer's update may simply have arrived before our own burn block, and
         // removed once past the orphan cutoff, too old to belong to the current or last sortition,
-        // the only ones they are read for. This runs only once the height-based aging above has
-        // caught up, so the scan stays over a small table.
+        // the only ones they are read for. This runs once the height-based aging above has caught
+        // up. It walks the `received_time` index from the oldest row and stops at the cutoff or
+        // after `batch_size` orphans, and the rows it steps over (old timestamps of recorded burn
+        // blocks) are bounded by `MAX_BURN_BLOCK_UPDATES_PER_SIGNER`, so its cost does not grow
+        // with the table.
         if removed_count < self.params.batch_size {
             let removed = self.tx.execute(
-                "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
-                    SELECT u.rowid FROM burn_block_updates_received_times u
-                    WHERE u.received_time < ?1
-                      AND NOT EXISTS (SELECT 1 FROM burn_blocks bb
-                                      WHERE bb.consensus_hash = u.burn_block_consensus_hash)
-                    ORDER BY u.received_time LIMIT ?2)",
+                PRUNE_ORPHANED_BURN_BLOCK_UPDATES,
                 params![self.orphan_cutoff, batch_size_sql],
             )?;
             self.stats.other_rows = self.stats.other_rows.saturating_add(Self::count(removed));
@@ -1737,6 +1753,17 @@ static SCHEMA_23: &[&str] = &[
     "INSERT INTO db_config (version) VALUES (23);",
 ];
 
+static SCHEMA_24: &[&str] = &[
+    // Pruning removes the oldest timestamps of burn blocks this signer never recorded: it reads
+    // them in `received_time` order instead of scanning and sorting the table.
+    "CREATE INDEX IF NOT EXISTS burn_block_updates_received_times_received_time
+    ON burn_block_updates_received_times (received_time, burn_block_consensus_hash);",
+    // The same for the activity of tenures whose burn block this signer never recorded
+    "CREATE INDEX IF NOT EXISTS tenure_activity_last_activity_time
+    ON tenure_activity (last_activity_time, consensus_hash);",
+    "INSERT INTO db_config (version) VALUES (24);",
+];
+
 struct Migration {
     version: SchemaVersion,
     statements: &'static [&'static str],
@@ -1772,6 +1799,7 @@ enum SchemaVersion {
     V21 = 21,
     V22 = 22,
     V23 = 23,
+    V24 = 24,
 }
 
 impl SchemaVersion {
@@ -1873,11 +1901,15 @@ static MIGRATIONS: &[Migration] = &[
         version: SchemaVersion::V23,
         statements: SCHEMA_23,
     },
+    Migration {
+        version: SchemaVersion::V24,
+        statements: SCHEMA_24,
+    },
 ];
 
 impl SignerDb {
     /// The current schema version used in this build of the signer binary.
-    pub const SCHEMA_VERSION: u32 = SchemaVersion::V23.as_u32();
+    pub const SCHEMA_VERSION: u32 = SchemaVersion::V24.as_u32();
 
     /// Create a new `SignerState` instance.
     /// This will create a new SQLite database at the given path
@@ -3137,7 +3169,7 @@ impl SignerDb {
 
         // Conditionally insert into burn_block_updates_received_times only if missing for (signer_addr, burn_block_consensus_hash)
         let burn_block_consensus_hash = update.content.burn_block_view().0;
-        self.db.execute(
+        let inserted = self.db.execute(
             "INSERT OR IGNORE INTO burn_block_updates_received_times
             (signer_addr, burn_block_consensus_hash, received_time)
             VALUES (?1, ?2, ?3)",
@@ -3147,6 +3179,23 @@ impl SignerDb {
                 u64_to_sql(received_ts)?,
             ],
         )?;
+        if inserted > 0 {
+            // The burn block is whatever the signer says it is, so limit what one signer can make
+            // us keep: only its newest timestamps. Both lookups use the primary key and touch
+            // this signer's rows only, which this limit keeps few.
+            self.db.execute(
+                "DELETE FROM burn_block_updates_received_times
+                 WHERE signer_addr = ?1 AND rowid IN (
+                    SELECT rowid FROM burn_block_updates_received_times
+                    WHERE signer_addr = ?1
+                    ORDER BY received_time DESC, rowid DESC
+                    LIMIT -1 OFFSET ?2)",
+                params![
+                    address.to_string(),
+                    u64_to_sql(MAX_BURN_BLOCK_UPDATES_PER_SIGNER)?,
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -4682,6 +4731,336 @@ pub mod tests {
         // Timestamps of recorded burn blocks are aged by height only, whatever their age
         assert_eq!(count(&db, &prune_test_ch(50)), 0);
         assert_eq!(count(&db, &prune_test_ch(250)), 3);
+    }
+
+    /// A pruning pass holds the write lock on the signer's own thread, so no statement of it
+    /// may cost more as a table grows: none may read a whole table, and none may sort. This runs
+    /// a pass that reaches every statement, and checks the query plan of each of them.
+    ///
+    /// A statement that fails here needs an index, or, if what it reads is bounded by other
+    /// means, an entry in `allowed` saying by what.
+    #[test]
+    fn test_prune_statements_never_scan_or_sort_a_table() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+        // (a fragment of the statement, the plan step it is allowed, what bounds it)
+        let allowed = [
+            (
+                "SELECT received_time FROM burn_blocks ORDER BY block_height DESC LIMIT 1",
+                "SCAN burn_blocks USING INDEX burn_blocks_height",
+                "reads the first entry of the index only",
+            ),
+            (
+                "CROSS JOIN blocks b",
+                "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+                "see `known_election_blocks`: orders the blocks of one tenure at a time, and \
+                 stops at the batch size",
+            ),
+            (
+                "WITH candidates AS MATERIALIZED",
+                "SCAN blocks USING COVERING INDEX blocks_consensus_hash_state_height",
+                "see `expired_unknown_elections`: an index-only scan of the stored blocks, \
+                 which the per-tenure proposal limit and the pruning of known tenures bound",
+            ),
+            (
+                "WITH candidates AS MATERIALIZED",
+                "SCAN c",
+                "the materialized candidates of the same statement",
+            ),
+            (
+                "DELETE FROM burn_blocks WHERE rowid IN",
+                "SCAN candidate",
+                "a subquery limited to one batch",
+            ),
+        ];
+
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        prune_test_seed_data(&mut db);
+        // Rows that every branch of the pass has something to look at
+        let anchor = 1_000_000u64;
+        prune_test_set_burn_block_times(&db, anchor);
+        let unknown = prune_test_ch(10_000);
+        db.db
+            .execute(
+                "INSERT INTO burn_block_updates_received_times
+                 (signer_addr, burn_block_consensus_hash, received_time) VALUES ('a', ?1, 1)",
+                params![unknown],
+            )
+            .unwrap();
+        db.update_last_activity_time(&unknown, 1).unwrap();
+
+        // The statements of the pass, as SQLite ran them (with their parameters filled in)
+        let traced = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = traced.clone();
+        db.db
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(stmt, _) = event {
+                        if let Some(sql) = stmt.expanded_sql() {
+                            sink.lock().unwrap().push(sql);
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        // A batch with room to spare, so that the branches that wait for the others run too
+        db.prune(&prune_test_params(1_000)).unwrap();
+        db.db
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let statements = std::mem::take(&mut *traced.lock().unwrap());
+
+        // The pass must have reached the statements this test is about
+        for expected in [
+            "DELETE FROM burn_block_updates_received_times",
+            "u.received_time <",
+            "DELETE FROM tenure_activity",
+            "ta.last_activity_time <",
+            "DELETE FROM burn_blocks",
+            "WITH candidates AS MATERIALIZED",
+            "DELETE FROM signer_state_machine_updates",
+        ] {
+            assert!(
+                statements.iter().any(|sql| sql.contains(expected)),
+                "the traced pass did not run a statement with `{expected}`"
+            );
+        }
+
+        let mut failures = Vec::new();
+        let mut used = vec![false; allowed.len()];
+        for sql in &statements {
+            let is_query = ["SELECT", "DELETE", "UPDATE", "INSERT", "WITH"]
+                .iter()
+                .any(|keyword| sql.trim_start().starts_with(keyword));
+            if !is_query {
+                continue;
+            }
+            let plan: Vec<String> = db
+                .db
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for step in &plan {
+                let scans = step.starts_with("SCAN");
+                let sorts = step.contains("TEMP B-TREE");
+                let exception = allowed.iter().position(|(fragment, allowed_step, _)| {
+                    sql.contains(fragment) && step == allowed_step
+                });
+                if let Some(index) = exception {
+                    used[index] = true;
+                }
+                let is_allowed = exception.is_some();
+                if (scans || sorts) && !is_allowed {
+                    failures.push(format!("`{step}` in: {sql}"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "pruning statements that scan or sort a table:\n{}",
+            failures.join("\n")
+        );
+        for ((fragment, step, _), used) in allowed.iter().zip(used) {
+            assert!(
+                used,
+                "exception no longer needed: `{step}` for `{fragment}`"
+            );
+        }
+    }
+
+    /// Every table of the signer db must say what keeps it from growing without bound: most of
+    /// what the signer stores comes from miners and other signers, who can send as much of it as
+    /// they like. A new table fails here until it is added with its answer, which should name
+    /// the limit that applies when the sender is trying to fill the table, not what honest
+    /// senders happen to produce.
+    #[test]
+    fn test_every_table_declares_what_bounds_it() {
+        // (table, who decides what is written, what bounds it)
+        let bounds = [
+            ("db_config", "the signer", "one row"),
+            (
+                "signer_states",
+                "the signer",
+                "one row per reward cycle; pruned by cycle",
+            ),
+            ("stackerdb_tracking", "the signer", "one row per own slot"),
+            (
+                "block_validated_by_replay_txs",
+                "nobody",
+                "nothing writes it any more",
+            ),
+            (
+                "burn_blocks",
+                "the signer's node",
+                "one row per burn block; pruned by height",
+            ),
+            (
+                "superseded_tenures",
+                "the signer",
+                "one row per reorg it allowed; pruned by height",
+            ),
+            (
+                "blocks",
+                "miners",
+                "stored only for a tenure the node has a sortition for, at most \
+                 MAX_UNCOMMITTED_PROPOSALS_PER_TENURE unendorsed proposals per tenure; pruned \
+                 by validated height",
+            ),
+            (
+                "block_validations_pending",
+                "miners",
+                "one row per stored block; removed with it",
+            ),
+            (
+                "block_signatures",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "block_pre_commits",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "block_rejection_signer_addrs",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "signer_pending_pre_commit_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_pending_signature_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_pending_rejection_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_state_machine_updates",
+                "signers",
+                "one row per signer and reward cycle; pruned by cycle",
+            ),
+            (
+                "burn_block_updates_received_times",
+                "signers",
+                "MAX_BURN_BLOCK_UPDATES_PER_SIGNER rows per signer; pruned by height and age",
+            ),
+            (
+                "tenure_activity",
+                "miners",
+                "one row per tenure with a proposal that passed the sortition checks; pruned \
+                 by height and age",
+            ),
+        ];
+
+        let db = SignerDb::new(tmp_db_path()).unwrap();
+        let tables: Vec<String> = db
+            .db
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in &tables {
+            assert!(
+                bounds.iter().any(|(name, _, _)| name == table),
+                "table `{table}` does not say what bounds its growth"
+            );
+        }
+        for (name, _, _) in bounds {
+            assert!(
+                tables.iter().any(|table| table == name),
+                "table `{name}` no longer exists"
+            );
+        }
+    }
+
+    #[test]
+    fn test_burn_block_timestamps_are_limited_per_signer() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        let flooder = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let other = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let update = |burn_block: ConsensusHash| {
+            StateMachineUpdate::new(
+                0,
+                3,
+                StateMachineUpdateContent::V0 {
+                    burn_block,
+                    burn_block_height: 100,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .unwrap()
+        };
+        let count = |db: &SignerDb, signer: &StacksAddress| -> u64 {
+            db.db
+                .query_row(
+                    "SELECT COUNT(*) FROM burn_block_updates_received_times
+                     WHERE signer_addr = ?1",
+                    params![signer.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let has = |db: &SignerDb, signer: &StacksAddress, ch: &ConsensusHash| -> bool {
+            db.db
+                .query_row(
+                    "SELECT COUNT(*) FROM burn_block_updates_received_times
+                     WHERE signer_addr = ?1 AND burn_block_consensus_hash = ?2",
+                    params![signer.to_string(), ch],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+                > 0
+        };
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+
+        db.insert_state_machine_update(1, &other, &update(prune_test_ch(0)), &start)
+            .unwrap();
+
+        // One signer reports a different burn block in every update. Several arrive within the
+        // same second.
+        let excess = 50;
+        for i in 0..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess {
+            let received = start + Duration::from_secs(i / 3);
+            db.insert_state_machine_update(1, &flooder, &update(prune_test_ch(i)), &received)
+                .unwrap();
+        }
+
+        // Only its newest timestamps are kept, and nobody else's are affected
+        assert_eq!(count(&db, &flooder), MAX_BURN_BLOCK_UPDATES_PER_SIGNER);
+        assert_eq!(count(&db, &other), 1);
+        for i in 0..excess {
+            assert!(!has(&db, &flooder, &prune_test_ch(i)), "{i} should be gone");
+        }
+        for i in excess..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess {
+            assert!(has(&db, &flooder, &prune_test_ch(i)), "{i} should be kept");
+        }
+
+        // Reporting a burn block it already has a timestamp for removes nothing
+        let last = MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess - 1;
+        db.insert_state_machine_update(
+            1,
+            &flooder,
+            &update(prune_test_ch(last)),
+            &(start + Duration::from_secs(10_000)),
+        )
+        .unwrap();
+        assert_eq!(count(&db, &flooder), MAX_BURN_BLOCK_UPDATES_PER_SIGNER);
+        assert!(has(&db, &flooder, &prune_test_ch(excess)));
     }
 
     #[test]
@@ -7298,6 +7677,30 @@ pub mod tests {
                         .optional()
                         .unwrap();
                     assert_eq!(index.as_deref(), Some("blocks_message_info"));
+                }
+                SchemaVersion::V24 => {
+                    // The pruner's delete of orphaned burn block timestamps reads them through
+                    // the `received_time` index: no table scan, no sort.
+                    let plan: Vec<String> = signer_db
+                        .db
+                        .prepare(&format!(
+                            "EXPLAIN QUERY PLAN {PRUNE_ORPHANED_BURN_BLOCK_UPDATES}"
+                        ))
+                        .unwrap()
+                        .query_map(params![1i64, 100i64], |row| row.get(3))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    assert!(
+                        plan.iter()
+                            .any(|step| step
+                                .contains("burn_block_updates_received_times_received_time")),
+                        "the orphan delete should use the received_time index, got: {plan:?}"
+                    );
+                    assert!(
+                        !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+                        "the orphan delete should not sort, got: {plan:?}"
+                    );
                 }
             }
         }
