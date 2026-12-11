@@ -498,6 +498,11 @@ impl BurnchainDB {
         Ok(max_version)
     }
 
+    #[cfg(test)]
+    pub fn transient(burnchain: &Burnchain) -> BurnchainDB {
+        Self::connect(":memory:", burnchain, true).unwrap()
+    }
+
     /// Connect to a new `BurnchainDB` instance.
     /// This will create a new SQLite database at the given path
     /// or an in-memory database if the path is ":memory:"
@@ -878,7 +883,7 @@ impl BurnchainDB {
                 conn,
                 &commit_metadata.burn_block_hash,
                 &commit_metadata.txid,
-            )?
+            )
             .expect("BUG: no block-commit for block-commit metadata");
 
             Ok(Some((commit, commit_metadata)))
@@ -1037,17 +1042,23 @@ impl BurnchainDB {
         Ok(blockstack_ops)
     }
 
+    /// Get the block-commit with the given txid in the given burnchain block.
+    /// Returns `None` if that block has no block-commit with this txid.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a database error, so that `None` is never the result of a failed query.
     pub fn get_block_commit(
         conn: &DBConn,
         burn_header_hash: &BurnchainHeaderHash,
         txid: &Txid,
-    ) -> Result<Option<LeaderBlockCommitOp>, DBError> {
+    ) -> Option<LeaderBlockCommitOp> {
         let op = BurnchainDB::inner_get_burnchain_op(conn, burn_header_hash, txid);
         if let Some(BlockstackOperationType::LeaderBlockCommit(opdata)) = op {
-            Ok(Some(opdata))
+            Some(opdata)
         } else {
             test_debug!("No block-commit tx {}", &txid);
-            Ok(None)
+            None
         }
     }
 
@@ -1079,7 +1090,7 @@ impl BurnchainDB {
             }
         };
 
-        BurnchainDB::get_block_commit(conn, header_hash, &txid)
+        Ok(BurnchainDB::get_block_commit(conn, header_hash, &txid))
     }
 
     pub fn get_commit_at<B: BurnchainHeaderReader>(
