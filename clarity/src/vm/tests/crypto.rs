@@ -2028,3 +2028,25 @@ fn test_verify_malformed_signature_with_short_public_key_returns_false(
     let program = format!("({function} {MALFORMED_SIG_MESSAGE} {signature} {short_pubkey})");
     assert_eq!(Value::Bool(false), execute_in_epoch(&program, epoch));
 }
+
+/// Integer hash inputs are exactly the 16 little-endian bytes of the integer.
+#[test]
+fn integer_hashes_match_little_endian_buffers() {
+    for name in ["hash160", "sha256", "sha512", "sha512/256", "keccak256"] {
+        for (literal, bytes) in [
+            ("-2", (-2_i128).to_le_bytes()),
+            ("u256", 256_u128.to_le_bytes()),
+            (
+                "u340282366920938463463374607431768211455",
+                u128::MAX.to_le_bytes(),
+            ),
+        ] {
+            let epoch = StacksEpochId::latest();
+            assert_eq!(
+                execute_in_epoch(&format!("({name} {literal})"), epoch),
+                execute_in_epoch(&format!("({name} {})", buff_literal(&bytes)), epoch),
+                "{name} on {literal}"
+            );
+        }
+    }
+}

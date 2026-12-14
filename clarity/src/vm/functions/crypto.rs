@@ -40,20 +40,22 @@ use crate::vm::{ClarityVersion, LocalContext, eval};
 macro_rules! native_hash_func {
     ($name:ident, $module:ty) => {
         pub fn $name(input: Value) -> Result<Value, VmExecutionError> {
-            let bytes = match input {
-                Value::Int(value) => Ok(value.to_le_bytes().to_vec()),
-                Value::UInt(value) => Ok(value.to_le_bytes().to_vec()),
-                Value::Sequence(SequenceData::Buffer(value)) => Ok(value.data),
-                _ => Err(RuntimeCheckErrorKind::UnionTypeValueError(
-                    vec![
-                        TypeSignature::IntType,
-                        TypeSignature::UIntType,
-                        TypeSignature::BUFFER_MAX,
-                    ],
-                    input.to_error_string(),
-                )),
-            }?;
-            let hash = <$module>::from_data(&bytes);
+            let hash = match input {
+                Value::Int(value) => <$module>::from_data(&value.to_le_bytes()),
+                Value::UInt(value) => <$module>::from_data(&value.to_le_bytes()),
+                Value::Sequence(SequenceData::Buffer(value)) => <$module>::from_data(&value.data),
+                _ => {
+                    return Err(RuntimeCheckErrorKind::UnionTypeValueError(
+                        vec![
+                            TypeSignature::IntType,
+                            TypeSignature::UIntType,
+                            TypeSignature::BUFFER_MAX,
+                        ],
+                        input.to_error_string(),
+                    )
+                    .into())
+                }
+            };
             let value = Value::buff_from(hash.as_bytes().to_vec())?;
             Ok(value)
         }
