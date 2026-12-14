@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -58,25 +59,41 @@ pub const SK_3: &str = "cb95ddd0fe18ec57f4f3533b95ae564b3f1ae063dbf75b46334bd862
 
 pub const ADDR_4: &str = "ST31DA6FTSJX2WGTZ69SFY11BH51NZMB0ZZ239N96";
 
+/// The ports `gen_random_port()` draws from: non-privileged, and below the range from which
+/// the kernel picks the local port of outgoing connections (32768-60999 by default on Linux),
+/// so a connection opened by the test cannot already hold a port the test binds later.
+const RANDOM_PORT_RANGE: Range<u16> = 1024..32768;
+
+/// Starts with the ports that tests bind without calling `gen_random_port()`.
 static USED_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| {
-    Mutex::new({
-        let mut set = HashSet::new();
-        set.insert(EVENT_OBSERVER_PORT);
-        set
-    })
+    let mut set = HashSet::from([
+        EVENT_OBSERVER_PORT,
+        // bitcoind's default RPC and P2P ports
+        8332,
+        8333,
+        // bitcoind's Tor listener, open even with `-listenonion=0`: the regtest default up
+        // to v27, the P2P port + 1 from v28
+        18445,
+        8334,
+    ]);
+    // Signer endpoints start at 3000 and their metrics endpoints at 9000. The cross-version
+    // tests restart signers 10000 ports above their endpoint.
+    set.extend(3000..3100);
+    set.extend(9000..9100);
+    set.extend(13000..13100);
+    Mutex::new(set)
 });
 
-/// Generate a random port number between 1024 and 65534 (inclusive) and insert it into the USED_PORTS set.
+/// Generate a random port number in [`RANDOM_PORT_RANGE`] and insert it into the USED_PORTS set.
 /// Returns the generated port number.
 pub fn gen_random_port() -> u16 {
     let mut rng = rand::thread_rng();
-    let range_len = (1024..u16::MAX).len();
     loop {
         assert!(
-            USED_PORTS.lock().unwrap().len() < range_len,
+            USED_PORTS.lock().unwrap().len() < RANDOM_PORT_RANGE.len(),
             "No more available ports"
         );
-        let port = rng.gen_range(1024..u16::MAX); // use a non-privileged port between 1024 and 65534
+        let port = rng.gen_range(RANDOM_PORT_RANGE);
         if insert_new_port(port) {
             return port;
         }
@@ -88,6 +105,38 @@ pub fn gen_random_port() -> u16 {
 pub fn insert_new_port(port: u16) -> bool {
     let mut ports = USED_PORTS.lock().unwrap();
     ports.insert(port)
+}
+
+/// Generate a random port to start bitcoind with as its P2P port (`-port`). From v28, bitcoind
+/// also opens its Tor listener on the next port, so that one is taken too. A port that
+/// something else binds, like a proxy in front of bitcoind, only needs `gen_random_port()`.
+pub fn gen_random_bitcoind_peer_port() -> u16 {
+    loop {
+        let port = gen_random_port();
+        if insert_new_port(port + 1) {
+            return port;
+        }
+    }
+}
+
+#[test]
+fn gen_random_port_avoids_fixed_and_kernel_assigned_ports() {
+    // Linux picks the local port of outgoing connections from 32768 upward by default.
+    assert!(RANDOM_PORT_RANGE.end <= 32768);
+
+    let mut seen = USED_PORTS.lock().unwrap().clone();
+    let burnchain = Config::default().burnchain;
+    assert!(seen.contains(&burnchain.rpc_port));
+    assert!(seen.contains(&burnchain.peer_port));
+
+    for _ in 0..1000 {
+        let port = gen_random_port();
+        assert!(
+            RANDOM_PORT_RANGE.contains(&port),
+            "Port {port} is outside the random port range"
+        );
+        assert!(seen.insert(port), "Port {port} was already used");
+    }
 }
 
 pub fn new_test_conf() -> Config {

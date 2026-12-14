@@ -4095,7 +4095,7 @@ fn signer_set_rollover() {
 
     let run_stamp = rand::random();
 
-    let rpc_port = 51024;
+    let rpc_port = gen_random_port();
     let rpc_bind = format!("127.0.0.1:{rpc_port}");
 
     // Setup the new signers that will take over
@@ -4609,10 +4609,10 @@ fn signer_multinode_rollover() {
         .collect();
     let new_signers_port_start = 3000 + num_signers;
 
-    let node_1_rpc = 40553;
-    let node_1_p2p = 40554;
-    let node_2_rpc = 50553;
-    let node_2_p2p = 50554;
+    let node_1_rpc = gen_random_port();
+    let node_1_p2p = gen_random_port();
+    let node_2_rpc = gen_random_port();
+    let node_2_p2p = gen_random_port();
     let localhost = "127.0.0.1";
     let node_1_rpc_bind = format!("{localhost}:{node_1_rpc}");
 
@@ -6552,7 +6552,7 @@ fn injected_signatures_are_ignored_across_boundaries() {
 
     let run_stamp = rand::random();
 
-    let rpc_port = 51024;
+    let rpc_port = gen_random_port();
     let rpc_bind = format!("127.0.0.1:{rpc_port}");
 
     // Setup the new signers that will take over
@@ -8457,8 +8457,10 @@ fn miner_stackerdb_version_rollover() {
 
     // These are the proxy upstreams, which are where we will tell the
     //  nodes to bind to.
-    let node_1_p2p_rebind = "127.0.0.1:40402";
-    let node_2_p2p_rebind = "127.0.0.1:40502";
+    let node_1_p2p_rebind_port = gen_random_port();
+    let node_2_p2p_rebind_port = gen_random_port();
+    let node_1_p2p_rebind = format!("127.0.0.1:{node_1_p2p_rebind_port}");
+    let node_2_p2p_rebind = format!("127.0.0.1:{node_2_p2p_rebind_port}");
 
     let mut miners = MultipleMinerTest::new_with_config_modifications(
         num_signers,
@@ -8488,14 +8490,14 @@ fn miner_stackerdb_version_rollover() {
 
     let proxy_1 = TestProxy {
         bind_port: node_1_p2p_bind_port,
-        forward_port: 40402,
+        forward_port: node_1_p2p_rebind_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };
 
     let proxy_2 = TestProxy {
         bind_port: node_2_p2p_bind_port,
-        forward_port: 40502,
+        forward_port: node_2_p2p_rebind_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };
