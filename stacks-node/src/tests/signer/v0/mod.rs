@@ -93,7 +93,7 @@ use stacks_signer::v0::SpawnedSigner;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
-use super::{wait_for_node_commit, SignerTest};
+use super::{agreed_protocol_version, wait_for_node_commit, SignerTest};
 use crate::event_dispatcher::TEST_SKIP_BLOCK_ANNOUNCEMENT;
 use crate::nakamoto_node::miner::{
     fault_injection_stall_miner, fault_injection_try_stall_miner, fault_injection_unstall_miner,
@@ -8300,14 +8300,18 @@ fn mine_burn_block_and_confirm_signer_rollover(
             .conn(),
     )
     .unwrap();
-    wait_for_state_machine_update(
-        60,
-        &tip.consensus_hash,
-        tip.block_height,
-        None,
-        expected_versions,
-    )
-    .expect("Timed out waiting for signers to send their state updates after a bitcoin block");
+    // `wait_for_state_machine_update` passes with 70% of the signers it is given, so ask for
+    // one signer at a time: each of them must send its expected version.
+    for expected_version in expected_versions {
+        wait_for_state_machine_update(
+            60,
+            &tip.consensus_hash,
+            tip.block_height,
+            None,
+            std::slice::from_ref(expected_version),
+        )
+        .expect("Timed out waiting for a signer to send its state update after a bitcoin block");
+    }
     let info = signer_test.get_peer_info();
     info!(
         "------------------------- Mine Tenure Change Stacks Transaction -------------------------"
@@ -8400,8 +8404,9 @@ fn downgrade_signer_protocol_version() {
 /// Scenario (10 signers):
 /// 1) 30% activated: non-blocking minority activated.
 /// 2) 40% activated: blocking minority activated .
-/// 3) 60% activated: blocking minority unactivated.
-/// 4) 70% activated: non-blocking minority unactivated.
+/// 3) 60% activated: blocking minority unactivated. The old version stays active.
+/// 4) 70% activated: non-blocking minority unactivated. The activated signers switch to
+///    `SUPPORTED_SIGNER_PROTOCOL_VERSION`.
 /// 5) 100% activated: all signers activated.
 #[test]
 #[ignore]
@@ -8445,30 +8450,30 @@ fn rollover_signer_protocol_version() {
 
     signer_test.boot_to_epoch_3();
 
-    let old_versions: Vec<_> = signer_test
-        .signer_addresses_versions()
-        .into_iter()
-        .map(|(address, _)| (address, old_version))
-        .collect();
+    // Each signer sends the version the signers agree on, capped by the one it supports.
+    let expected_versions = |signer_test: &SignerTest<SpawnedSigner>| -> Vec<_> {
+        let versions = signer_test.signer_addresses_versions();
+        let weights = signer_test.current_reward_set_weights();
+        let agreed_version = agreed_protocol_version(&versions, weights)
+            .expect("The signers should agree on a protocol version");
+        versions
+            .into_iter()
+            .map(|(address, version)| (address, version.min(agreed_version)))
+            .collect()
+    };
 
-    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &old_versions);
+    let versions = expected_versions(&signer_test);
+    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &versions);
 
-    for percent in [40, 60, 70] {
+    for percent in [40, 60, 70, 100] {
         info!("------------------------- Upgrade to {SUPPORTED_SIGNER_PROTOCOL_VERSION} for {percent}% of signers -------------------------");
         signer_test.restart_first_n_signers_with_supported_version(
             pct(num_signers, percent),
             SUPPORTED_SIGNER_PROTOCOL_VERSION,
         );
-        mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &old_versions);
+        let versions = expected_versions(&signer_test);
+        mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &versions);
     }
-
-    info!("------------------------- Upgrade to {SUPPORTED_SIGNER_PROTOCOL_VERSION} for 100% of signers -------------------------");
-    signer_test.restart_first_n_signers_with_supported_version(
-        num_signers,
-        SUPPORTED_SIGNER_PROTOCOL_VERSION,
-    );
-    let new_versions = signer_test.signer_addresses_versions();
-    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &new_versions);
 
     signer_test.shutdown();
 }
