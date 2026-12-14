@@ -5002,7 +5002,7 @@ fn multiple_miners_with_nakamoto_blocks() {
 /// The stacks node is then advanced to Epoch 3.0 boundary to allow block signing.
 ///
 /// Test Execution:
-/// The node mines 1 stacks block N (all signers sign it). The subsequent block N+1 is proposed and >70% accept it.
+/// The node mines 1 stacks block N (the signers sign it). The subsequent block N+1 is proposed and >70% accept it.
 /// The signers delay broadcasting the block and the miner ends its tenure before it receives these signatures. The
 /// miner will propose an invalid block N+1' which all signers reject. The broadcast delay is removed and the miner
 /// proposes a new block N+2 which all signers accept.
@@ -5091,15 +5091,32 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     info!("Forcing miner to ignore block responses for block N+1");
     TEST_IGNORE_SIGNERS.set(true);
 
-    info!("------------------------- Wait for All Signers to Update their Canonical Tip to Block N -------------------------");
+    info!("------------------------- Wait for All Signers to Finish Processing Block N -------------------------");
     let current_rc = signer_test.get_current_reward_cycle();
     let expected_tip = block_n.header.signer_signature_hash();
+    let all_signers = signer_test.signer_test_pks();
     wait_for(30, || {
+        // A signer that reads the proposal for block N after its node processed the block
+        // rejects it without storing it, so its canonical tip never becomes block N.
+        let rejecting_signers: Vec<_> = get_stackerdb_signer_messages()
+            .into_iter()
+            .filter_map(|(_chunk, message)| match message {
+                SignerMessage::BlockResponse(BlockResponse::Rejected(rejection))
+                    if rejection.signer_signature_hash == expected_tip
+                        && rejection.response_data.reject_reason
+                            == RejectReason::InvalidParentBlock =>
+                {
+                    rejection.recover_public_key().ok()
+                }
+                _ => None,
+            })
+            .collect();
         let states = signer_test.get_all_states();
-        let canonical_tips = states
+        let finished_signers = states
             .iter()
-            .filter(|state| {
-                state
+            .zip(all_signers.iter())
+            .filter(|(state, signer_pk)| {
+                let tip_is_block_n = state
                     .signer_canonical_tips
                     .iter()
                     .find_map(|(rc, block_info_opt)| {
@@ -5112,13 +5129,14 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
                     .map(|block_info| {
                         block_info.block.header.signer_signature_hash() == expected_tip
                     })
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                tip_is_block_n || rejecting_signers.contains(signer_pk)
             })
             .count();
 
-        Ok(canonical_tips == num_signers)
+        Ok(finished_signers == num_signers)
     })
-    .expect("Timed out waiting for all signers to update their global state to Block N");
+    .expect("Timed out waiting for all signers to finish processing Block N");
 
     info!("Delaying signer block N+1 broadcasting to the miner");
     TEST_PAUSE_BLOCK_BROADCAST.set(true);
@@ -5140,7 +5158,6 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     info!("Submitted tx {tx} in to attempt to mine block N+1");
     let block_n_1 = wait_for_block_proposal_block(30, info_before.stacks_tip_height + 1, &miner_pk)
         .expect("Timed out waiting for block N+1 to be proposed");
-    let all_signers = signer_test.signer_test_pks();
     wait_for_block_global_acceptance_from_signers(
         30,
         &block_n_1.header.signer_signature_hash(),
@@ -5211,7 +5228,8 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     )
     .expect("Timed out waiting for signer state to update");
 
-    // Induce block N+2 to get mined
+    // The miner mines block N+2, its tenure change block, on its own. The transfer lands in
+    // it or, if it arrives too late, in the next block.
     let transfer_tx = make_stacks_transfer_serialized(
         &sender_sk,
         sender_nonce,
@@ -5222,17 +5240,30 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     );
 
     let tx = submit_tx(&http_origin, &transfer_tx);
-    info!("Submitted tx {tx} in attempt to mine block N+2");
+    info!("Submitted tx {tx} to be mined in or after block N+2");
 
     info!(
         "------------------------- Wait for block N+2 at height {} -------------------------",
         info_before.stacks_tip_height + 2
     );
-    let block_n_2 =
-        wait_for_block_pushed_and_tip(30, info_before.stacks_tip_height + 2, &miner_pk, || {
-            signer_test.get_peer_info().stacks_tip
-        })
+    let block_n_2_height = info_before.stacks_tip_height + 2;
+    let block_n_2 = wait_for_block_pushed_by_miner_key(30, block_n_2_height, &miner_pk)
         .expect("Timed out waiting for block N+2 to be mined");
+    // The tip may already be past block N+2, so check the node's block at that height instead.
+    let block_n_2_url = format!("{http_origin}/v3/blocks/height/{block_n_2_height}");
+    wait_for(30, || {
+        let Ok(response) = reqwest::blocking::get(&block_n_2_url) else {
+            return Ok(false);
+        };
+        if !response.status().is_success() {
+            return Ok(false);
+        }
+        let block_bytes = response.bytes().map_err(|e| e.to_string())?;
+        let block = NakamotoBlock::consensus_deserialize(&mut &block_bytes[..])
+            .map_err(|e| e.to_string())?;
+        Ok(block.block_id() == block_n_2.block_id())
+    })
+    .expect("Timed out waiting for the node to process block N+2");
     assert_eq!(
         block_n_2.header.parent_block_id,
         block_n_1.header.block_id()
