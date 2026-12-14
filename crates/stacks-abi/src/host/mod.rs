@@ -225,6 +225,22 @@ impl HostFunction {
     pub fn param(&self, name: &str) -> Option<&'static Param> {
         self.params.iter().find(|param| param.name == name)
     }
+
+    /// Whether the function writes contract or account state: a storage write
+    /// or an asset mutation, which in a read-only frame is a
+    /// `read-only-violation` (ABI 7.4). These are the functions with a `Write`
+    /// term, since each such write is charged as one (ABI 9.2), so the table
+    /// has no separate field that could disagree with the charges.
+    ///
+    /// `frame_open` is the one other function 7.4 forbids in a read-only
+    /// frame, and only for an allowance kind, which its `kind` argument
+    /// decides at run time, so the host checks it there and this is false for
+    /// it. An event is not a write: a read-only frame keeps its events (ABI
+    /// 7.1).
+    pub fn writes_state(&self) -> bool {
+        let is_write = |charge: &Charge| matches!(charge, Charge::Write(_));
+        self.charges.iter().any(is_write)
+    }
 }
 
 /// The host function with the given name.

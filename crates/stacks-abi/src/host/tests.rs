@@ -240,6 +240,38 @@ fn storage_charges_separate_reads_and_writes() {
     }
 }
 
+/// The functions that write state are the storage writes and asset
+/// mutations that ABI 7.4 forbids in a read-only frame. `frame_open` is
+/// forbidden there only for an allowance kind, which the table cannot say, and
+/// `emit` and `call` are allowed (ABI 7.1, 7.4).
+#[test]
+fn writers_are_the_read_only_rule() {
+    let writers: Vec<_> = HOST_FUNCTIONS
+        .iter()
+        .filter(|function| function.writes_state())
+        .map(|function| function.name)
+        .collect();
+    assert_eq!(
+        writers,
+        [
+            "kv_set",
+            "kv_delete",
+            "ft_set_cap",
+            "ft_mint",
+            "ft_burn",
+            "ft_transfer",
+            "nft_mint",
+            "nft_burn",
+            "nft_transfer",
+            "stx_transfer",
+            "stx_burn",
+        ]
+    );
+    for name in ["frame_open", "emit", "call"] {
+        assert!(!host_function(name).unwrap().writes_state(), "{name}");
+    }
+}
+
 /// A text form of the table that this test defines, one line per function,
 /// so the pin does not depend on Rust's `Debug` output, which may change
 /// between releases. The matches have no wildcard arm, so a new variant does
