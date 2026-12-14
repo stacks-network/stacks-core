@@ -425,6 +425,10 @@ pub const MAX_FORK_DEPTH: u64 = 100;
 /// timestamps of the current and the last sortition are ever read. Pruning keeps the timestamps
 /// of at most twice [`MAX_FORK_DEPTH`] recorded burn blocks, so this is far above what a signer
 /// following the chain has within that horizon.
+///
+/// The limit is enforced when a timestamp is stored, by the signer db itself, so it holds whether
+/// or not `db_pruning` is enabled. The history a db accumulated before the limit existed is
+/// trimmed to it once, by the migration to schema version 24.
 pub const MAX_BURN_BLOCK_UPDATES_PER_SIGNER: u64 = 4 * MAX_FORK_DEPTH;
 
 /// The parameters of one pruning pass (see [`SignerDb::prune`]).
@@ -1754,6 +1758,18 @@ static SCHEMA_23: &[&str] = &[
 ];
 
 static SCHEMA_24: &[&str] = &[
+    // Until this version nothing limited or removed burn block timestamps, so a db holds every
+    // one each signer ever reported. Trim each signer to its newest 400 (the value of
+    // `MAX_BURN_BLOCK_UPDATES_PER_SIGNER` as of this version) here, once: otherwise the first
+    // timestamp stored for each signer would remove that signer's whole backlog while the signer
+    // is processing events. Same order as that removal, so both keep the same rows.
+    "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
+        SELECT rowid FROM (
+            SELECT rowid, ROW_NUMBER() OVER (
+                PARTITION BY signer_addr ORDER BY received_time DESC, rowid DESC
+            ) AS newest_rank
+            FROM burn_block_updates_received_times)
+        WHERE newest_rank > 400);",
     // Pruning removes the oldest timestamps of burn blocks this signer never recorded: it reads
     // them in `received_time` order instead of scanning and sorting the table.
     "CREATE INDEX IF NOT EXISTS burn_block_updates_received_times_received_time
@@ -3182,7 +3198,8 @@ impl SignerDb {
         if inserted > 0 {
             // The burn block is whatever the signer says it is, so limit what one signer can make
             // us keep: only its newest timestamps. Both lookups use the primary key and touch
-            // this signer's rows only, which this limit keeps few.
+            // this signer's rows only, which this limit keeps few (the migration to schema
+            // version 24 trimmed what was stored before the limit existed).
             self.db.execute(
                 "DELETE FROM burn_block_updates_received_times
                  WHERE signer_addr = ?1 AND rowid IN (
@@ -7677,8 +7694,65 @@ pub mod tests {
                         .optional()
                         .unwrap();
                     assert_eq!(index.as_deref(), Some("blocks_message_info"));
+
+                    // Set up for V24: the unbounded history of a db from before the per-signer
+                    // limit. One signer is over the limit, one is under it.
+                    for i in 0..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + 10 {
+                        signer_db
+                            .db
+                            .execute(
+                                "INSERT INTO burn_block_updates_received_times
+                                 (signer_addr, burn_block_consensus_hash, received_time)
+                                 VALUES ('over', ?1, ?2)",
+                                params![format!("over-{i}"), u64_to_sql(1_000 + i).unwrap()],
+                            )
+                            .unwrap();
+                    }
+                    for i in 0..5u64 {
+                        signer_db
+                            .db
+                            .execute(
+                                "INSERT INTO burn_block_updates_received_times
+                                 (signer_addr, burn_block_consensus_hash, received_time)
+                                 VALUES ('under', ?1, ?2)",
+                                params![format!("under-{i}"), u64_to_sql(i).unwrap()],
+                            )
+                            .unwrap();
+                    }
                 }
                 SchemaVersion::V24 => {
+                    // The migration trimmed the signer over the limit to its newest timestamps
+                    // and left the other alone.
+                    let (count, oldest): (u64, u64) = signer_db
+                        .db
+                        .query_row(
+                            "SELECT COUNT(*), MIN(received_time)
+                             FROM burn_block_updates_received_times WHERE signer_addr = 'over'",
+                            [],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        count, MAX_BURN_BLOCK_UPDATES_PER_SIGNER,
+                        "the V24 migration trims to the per-signer limit: update one to match \
+                         the other only by adding a new migration"
+                    );
+                    assert_eq!(oldest, 1_010, "the oldest timestamps are the ones removed");
+                    let under: u64 = signer_db
+                        .db
+                        .query_row(
+                            "SELECT COUNT(*) FROM burn_block_updates_received_times
+                             WHERE signer_addr = 'under'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(under, 5);
+                    signer_db
+                        .db
+                        .execute("DELETE FROM burn_block_updates_received_times", [])
+                        .unwrap();
+
                     // The pruner's delete of orphaned burn block timestamps reads them through
                     // the `received_time` index: no table scan, no sort.
                     let plan: Vec<String> = signer_db
