@@ -964,6 +964,12 @@ impl StacksEpochId {
         self >= &StacksEpochId::Epoch41
     }
 
+    /// Whether `secp256k1-verify` and `secp256r1-verify` evaluate their `public-key`
+    /// argument before returning `false` for a malformed signature.
+    pub fn evaluates_verify_public_key_on_malformed_signature(&self) -> bool {
+        self >= &StacksEpochId::Epoch42
+    }
+
     /// Whether a trait-based `contract-call?` reads a trait defined by the calling
     /// contract from its own context, so the call works while that contract deploys.
     pub fn supports_local_trait_lookup(&self) -> bool {
@@ -975,6 +981,12 @@ impl StacksEpochId {
     /// from the same digest.
     pub fn uses_sortition_scopes(&self) -> bool {
         self >= &StacksEpochId::Epoch41
+    }
+
+    /// Whether `get-bitcoin-tx-output?` returns `(err u1)` for a transaction that has
+    /// no inputs, or whose serialization without witness data is 64 bytes long.
+    pub fn checks_bitcoin_tx_structure(&self) -> bool {
+        self >= &StacksEpochId::Epoch42
     }
 
     pub fn supports_call_with_constant(&self) -> bool {
