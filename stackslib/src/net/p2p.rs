@@ -19,9 +19,9 @@ use std::mem;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use clarity::vm::types::QualifiedContractIdentifier;
-use mio::{self, net as mio_net};
 use rand::prelude::*;
 use rand::thread_rng;
 use stacks_common::consts::{FIRST_BURNCHAIN_CONSENSUS_HASH, FIRST_STACKS_BLOCK_HASH};
@@ -45,7 +45,7 @@ use crate::chainstate::stacks::StacksBlockHeader;
 use crate::core::{EpochList, StacksEpoch};
 use crate::monitoring::{update_inbound_neighbors, update_outbound_neighbors};
 use crate::net::atlas::{AtlasDB, AttachmentsDownloader};
-use crate::net::chat::{ConversationP2P, NeighborStats};
+use crate::net::chat::{ConversationP2P, InboundBudget, NeighborStats};
 use crate::net::connection::{ConnectionOptions, ReplyHandleP2P};
 use crate::net::db::{LocalPeer, PeerDB};
 use crate::net::download::epoch2x::{BlockDownloadOutcome, DownloadProgress};
@@ -59,6 +59,7 @@ use crate::net::poll::{NetworkPollState, NetworkState};
 use crate::net::relay::{RelayerStats, *};
 use crate::net::server::*;
 use crate::net::stackerdb::{StackerDBConfig, StackerDBSync, StackerDBTx, StackerDBs};
+use crate::net::transport::{LentStream, PeerTransport, TcpTransport, TransportEvents};
 use crate::net::{Error as net_error, Neighbor, NeighborKey, *};
 use crate::util_lib::db::{DBConn, DBTx, Error as db_error};
 
@@ -210,22 +211,16 @@ impl PendingMessagesFrom {
 
 pub type PendingMessages = HashMap<(usize, NeighborKey), PendingMessagesFrom>;
 
+/// A connection we're still opening.  Its stream is owned by the transport.
 pub struct ConnectingPeer {
-    socket: mio_net::TcpStream,
     outbound: bool,
     timestamp: u64,
     nk: NeighborKey,
 }
 
 impl ConnectingPeer {
-    pub fn new(
-        socket: mio_net::TcpStream,
-        outbound: bool,
-        timestamp: u64,
-        nk: NeighborKey,
-    ) -> Self {
+    pub fn new(outbound: bool, timestamp: u64, nk: NeighborKey) -> Self {
         Self {
-            socket,
             outbound,
             timestamp,
             nk,
@@ -479,6 +474,17 @@ impl From<&DropNeighbor> for DropPeer {
     }
 }
 
+/// Outcome of running one p2p conversation in a network pass
+struct ConvoPassResult {
+    /// messages received that no other thread was waiting for
+    unhandled: Vec<StacksMessage>,
+    /// is the conversation still usable?
+    alive: bool,
+    /// must we come back to this conversation next pass, because we left its socket unread or
+    /// still have messages queued?
+    revisit: bool,
+}
+
 pub struct PeerNetwork {
     // constants
     pub peer_version: u32,
@@ -519,7 +525,6 @@ pub struct PeerNetwork {
 
     // ongoing p2p conversations (either they reached out to us, or we to them)
     pub peers: PeerMap,
-    pub sockets: HashMap<usize, mio_net::TcpStream>,
     pub events: HashMap<NeighborKey, usize>,
     pub connecting: HashMap<usize, ConnectingPeer>,
     pub bans: HashSet<usize>,
@@ -533,7 +538,8 @@ pub struct PeerNetwork {
 
     // network I/O
     pub network: Option<NetworkState>,
-    p2p_network_handle: usize,
+    /// carries p2p traffic; its connections are registered with `network`
+    pub(crate) transport: Box<dyn PeerTransport>,
     http_network_handle: usize,
 
     // info on the burn chain we're tracking
@@ -652,6 +658,27 @@ pub struct PeerNetwork {
     /// tenure inventories
     pub nakamoto_inv_generator: InvGenerator,
 
+    /// Epoch 2.x cache of chainstate data, for the purposes of generating block inventories
+    pub blocks_inv_cache: BlocksInvCache,
+
+    /// Event IDs of p2p conversations with work left over from the last network pass: their
+    /// inbox still had messages after `max_inbound_messages_per_pass` or
+    /// `max_inbound_processing_ms`, their socket was left unread because of such a backlog, or
+    /// the pass ran out of `max_inbound_processing_ms` before reaching them.  Their sockets are
+    /// edge-triggered, so they won't be reported as ready again until more data arrives; they are
+    /// processed first in the next pass instead.
+    pending_inbound_convos: Vec<usize>,
+
+    /// Event IDs of conversations in `pending_inbound_convos` whose socket failed while sending
+    /// outside of `process_ready_sockets`.  They are kept until the next pass, which drains their
+    /// leftover inbound work and then drops them.
+    broken_inbound_convos: HashSet<usize>,
+
+    /// Treat the `max_inbound_processing_ms` deadline as already passed in every network pass,
+    /// so each pass handles a single conversation
+    #[cfg(test)]
+    pub(crate) test_inbound_deadline_passed: bool,
+
     /// Thread handle for the async block proposal endpoint.
     block_proposal_thread: Option<JoinHandle<()>>,
 
@@ -729,7 +756,6 @@ impl PeerNetwork {
             burnchain_db,
 
             peers: PeerMap::new(),
-            sockets: HashMap::new(),
             events: HashMap::new(),
             connecting: HashMap::new(),
             bans: HashSet::new(),
@@ -739,7 +765,7 @@ impl PeerNetwork {
 
             handles: VecDeque::new(),
             network: None,
-            p2p_network_handle: 0,
+            transport: Box::new(TcpTransport::new(&connection_opts)),
             http_network_handle: 0,
 
             burnchain,
@@ -812,6 +838,12 @@ impl PeerNetwork {
             fault_last_disconnect: 0,
 
             nakamoto_inv_generator: InvGenerator::new(),
+            blocks_inv_cache: BlocksInvCache::default(),
+
+            pending_inbound_convos: vec![],
+            broken_inbound_convos: HashSet::new(),
+            #[cfg(test)]
+            test_inbound_deadline_passed: false,
 
             block_proposal_thread: None,
 
@@ -880,7 +912,7 @@ impl PeerNetwork {
     pub fn bind(&mut self, my_addr: &SocketAddr, http_addr: &SocketAddr) -> Result<(), net_error> {
         let mut net = NetworkState::new(self.connection_opts.max_sockets)?;
 
-        let (p2p_handle, bound_p2p_addr) = net.bind(my_addr)?;
+        let bound_p2p_addr = self.transport.bind(&mut net, my_addr)?;
         let (http_handle, bound_http_addr) = net.bind(http_addr)?;
 
         debug!(
@@ -889,7 +921,6 @@ impl PeerNetwork {
         );
 
         self.network = Some(net);
-        self.p2p_network_handle = p2p_handle;
         self.http_network_handle = http_handle;
 
         PeerNetwork::with_http(self, |_, ref mut http| {
@@ -904,6 +935,16 @@ impl PeerNetwork {
         };
 
         Ok(())
+    }
+
+    /// Carry p2p traffic over `transport` instead of plain TCP.
+    /// Must be called before `bind()`.
+    pub fn set_transport(&mut self, transport: Box<dyn PeerTransport>) {
+        assert!(
+            self.network.is_none(),
+            "BUG: cannot replace the transport of a bound network"
+        );
+        self.transport = transport;
     }
 
     /// Call `bind()` only if not already bound
@@ -1123,7 +1164,7 @@ impl PeerNetwork {
     /// Return (number of bytes sent, whether or not there's more to send)
     fn do_saturate_p2p_socket(
         convo: &mut ConversationP2P,
-        client_sock: &mut mio::net::TcpStream,
+        client_sock: &mut LentStream,
         handle: &mut ReplyHandleP2P,
     ) -> Result<(usize, bool), net_error> {
         let mut total_sent = 0;
@@ -1422,18 +1463,13 @@ impl PeerNetwork {
                 return Err(net_error::NotConnected);
             }
             Some(ref mut network) => {
-                let sock = NetworkState::connect(
-                    &neighbor.addrbytes.to_socketaddr(neighbor.port),
-                    self.connection_opts.socket_send_buffer_size,
-                    self.connection_opts.socket_recv_buffer_size,
-                )?;
-                let hint_event_id = network.next_event_id()?;
-                let registered_event_id =
-                    network.register(self.p2p_network_handle, hint_event_id, &sock)?;
+                let registered_event_id = self
+                    .transport
+                    .connect(network, &neighbor.addrbytes.to_socketaddr(neighbor.port))?;
 
                 self.connecting.insert(
                     registered_event_id,
-                    ConnectingPeer::new(sock, true, get_epoch_time_secs(), neighbor.clone()),
+                    ConnectingPeer::new(true, get_epoch_time_secs(), neighbor.clone()),
                 );
                 registered_event_id
             }
@@ -1809,7 +1845,7 @@ impl PeerNetwork {
 
     /// Get number of inbound connections we're servicing
     pub fn num_peers(&self) -> usize {
-        self.sockets.len()
+        self.peers.len()
     }
 
     /// Is a node with the given public key hash registered?
@@ -1955,26 +1991,20 @@ impl PeerNetwork {
         })
     }
 
-    /// Low-level method to register a socket/event pair on the p2p network interface.
-    /// Call only once the socket is registered with the underlying poller (so we can detect
-    /// connection events).  If this method fails for some reason, it'll de-register the socket
-    /// from the poller.
+    /// Low-level method to start a conversation on a transport connection.
+    /// Call only once the transport has accepted or opened the connection (so we can detect
+    /// connection events).  If this method fails for some reason, it'll close the connection.
     /// outbound is true if we are the peer that started the connection (otherwise it's false)
-    fn register_peer(
-        &mut self,
-        event_id: usize,
-        socket: mio_net::TcpStream,
-        outbound: bool,
-    ) -> Result<(), net_error> {
-        let client_addr = match socket.peer_addr() {
+    fn register_peer(&mut self, event_id: usize, outbound: bool) -> Result<(), net_error> {
+        let client_addr = match self.transport.peer_addr(event_id) {
             Ok(addr) => addr,
             Err(e) => {
                 debug!(
-                    "{:?}: Failed to get peer address of {:?}: {:?}",
-                    &self.local_peer, &socket, &e
+                    "{:?}: Failed to get peer address of event {}: {:?}",
+                    &self.local_peer, event_id, &e
                 );
-                self.deregister_socket(event_id, socket);
-                return Err(net_error::SocketError);
+                self.close_connection(event_id);
+                return Err(e);
             }
         };
 
@@ -1982,7 +2012,7 @@ impl PeerNetwork {
             Ok(neighbor_opt) => neighbor_opt,
             Err(e) => {
                 debug!("Failed to look up peer {}: {:?}", client_addr, &e);
-                self.deregister_socket(event_id, socket);
+                self.close_connection(event_id);
                 return Err(e);
             }
         };
@@ -2015,7 +2045,7 @@ impl PeerNetwork {
                     "{:?}: Could not register peer {:?}: {:?}",
                     &self.local_peer, &neighbor_key, &e
                 );
-                self.deregister_socket(event_id, socket);
+                self.close_connection(event_id);
                 return Err(e);
             }
         }
@@ -2037,10 +2067,8 @@ impl PeerNetwork {
             &self.local_peer, &client_addr, event_id, &neighbor_key, outbound
         );
 
-        assert!(!self.sockets.contains_key(&event_id));
         assert!(!self.peers.contains_key(&event_id));
 
-        self.sockets.insert(event_id, socket);
         self.peers.insert(event_id, new_convo);
         self.events.insert(neighbor_key, event_id);
 
@@ -2076,10 +2104,10 @@ impl PeerNetwork {
         }
     }
 
-    /// Deregister a socket from our p2p network instance.
-    fn deregister_socket(&mut self, event_id: usize, socket: mio_net::TcpStream) {
+    /// Close a transport connection, whether it's still connecting or already registered.
+    fn close_connection(&mut self, event_id: usize) {
         if let Some(ref mut network) = self.network {
-            let _ = network.deregister(event_id, &socket);
+            self.transport.close(network, event_id);
         }
     }
 
@@ -2092,6 +2120,23 @@ impl PeerNetwork {
             peer.address.pretty_print(),
             peer.port,
         );
+
+        // connections still being opened are not in `self.events` yet
+        let connecting_ids: Vec<usize> = self
+            .connecting
+            .extract_if(|_, connecting| {
+                connecting.nk.addrbytes == peer.address && connecting.nk.port == peer.port
+            })
+            .map(|(event_id, _)| event_id)
+            .collect();
+        for event_id in connecting_ids {
+            debug!("Dropping connecting neighbor!";
+                "event id" => event_id,
+                "public addr" => peer.address.pretty_print(),
+                "reason" => %reason
+            );
+            self.close_connection(event_id);
+        }
 
         let mut nk_remove = vec![];
         for (neighbor_key, event_id) in self.events.iter() {
@@ -2116,22 +2161,11 @@ impl PeerNetwork {
                 self.pending_messages.remove(&(event_id, nk.clone()));
                 self.pending_stacks_messages.remove(&(event_id, nk.clone()));
 
-                match self.network {
-                    None => {}
-                    Some(ref mut network) => {
-                        // deregister socket if connected and registered already
-                        if let Some(socket) = self.sockets.remove(&event_id) {
-                            let _ = network.deregister(event_id, &socket);
-                        }
-                        // deregister socket if still connecting
-                        if let Some(ConnectingPeer { socket, .. }) =
-                            self.connecting.remove(&event_id)
-                        {
-                            let _ = network.deregister(event_id, &socket);
-                        }
-                    }
-                }
+                // connecting peers were removed above, and are never in `self.events`
+                debug_assert!(!self.connecting.contains_key(&event_id));
+                self.close_connection(event_id);
                 self.relay_handles.remove(&event_id);
+                self.broken_inbound_convos.remove(&event_id);
                 self.peers.remove(&event_id);
             }
             // remove inventory state
@@ -2255,9 +2289,9 @@ impl PeerNetwork {
         )))
     }
 
-    /// Process new inbound TCP connections we just accepted.
-    /// Returns the event IDs of sockets we need to register.
-    fn process_new_sockets(&mut self, poll_state: &mut NetworkPollState) -> Vec<usize> {
+    /// Process new inbound connections the transport just accepted.
+    /// Returns the event IDs of the ones we started conversations on.
+    fn process_new_sockets(&mut self, events: &TransportEvents) -> Vec<usize> {
         if self.network.is_none() {
             warn!("{:?}: network not connected", &self.local_peer);
             return vec![];
@@ -2265,47 +2299,13 @@ impl PeerNetwork {
 
         let mut registered = vec![];
 
-        for (hint_event_id, client_sock) in poll_state.new.drain() {
-            let event_id = match self.network {
-                Some(ref mut network) => {
-                    // add to poller
-                    let event_id = match network.register(
-                        self.p2p_network_handle,
-                        hint_event_id,
-                        &client_sock,
-                    ) {
-                        Ok(event_id) => event_id,
-                        Err(e) => {
-                            warn!("Failed to register {:?}: {:?}", &client_sock, &e);
-                            continue;
-                        }
-                    };
-
-                    // event ID already used?
-                    if self.peers.contains_key(&event_id) {
-                        warn!(
-                            "Already have an event {}: {:?}",
-                            event_id,
-                            self.peers.get(&event_id)
-                        );
-                        let _ = network.deregister(event_id, &client_sock);
-                        continue;
-                    }
-
-                    event_id
-                }
-                None => {
-                    debug!("{:?}: network not connected", &self.local_peer);
-                    return vec![];
-                }
-            };
-
+        for event_id in events.accepted.iter() {
             // start tracking it
-            if let Err(_e) = self.register_peer(event_id, client_sock, false) {
-                // NOTE: register_peer will deregister the socket for us
+            if let Err(_e) = self.register_peer(*event_id, false) {
+                // NOTE: register_peer will close the connection for us
                 continue;
             }
-            registered.push(event_id);
+            registered.push(*event_id);
         }
 
         registered
@@ -2316,50 +2316,39 @@ impl PeerNetwork {
     /// so `todo` can take a mutable ref to the PeerNetwork
     fn with_p2p_convo<F, R>(&mut self, event_id: usize, todo: F) -> Result<R, net_error>
     where
-        F: FnOnce(&mut PeerNetwork, &mut ConversationP2P, &mut mio_net::TcpStream) -> R,
+        F: FnOnce(&mut PeerNetwork, &mut ConversationP2P, &mut LentStream) -> R,
     {
         // "check out" the conversation and client socket.
-        // If one of them is missing, then "check in" the other so we can properly deregister the
-        // peer later.
-        let (mut convo, mut client_sock) =
-            match (self.peers.remove(&event_id), self.sockets.remove(&event_id)) {
-                (Some(convo), Some(sock)) => (convo, sock),
-                (Some(convo), None) => {
-                    debug!("{:?}: Rogue socket event {}", &self.local_peer, event_id);
-                    self.peers.insert(event_id, convo);
-                    return Err(net_error::PeerNotConnected(format!(
-                        "Rogue socket event {}",
-                        event_id
-                    )));
-                }
-                (None, Some(sock)) => {
-                    warn!(
-                        "{:?}: Rogue event {} for socket {:?}",
-                        &self.local_peer, event_id, &sock
-                    );
-                    let errmsg = format!("Rogue event {} for socket {:?}", event_id, &sock);
-                    self.sockets.insert(event_id, sock);
-                    return Err(net_error::PeerNotConnected(errmsg));
-                }
-                (None, None) => {
-                    debug!("{:?}: Rogue socket event {}", &self.local_peer, event_id);
-                    return Err(net_error::PeerNotConnected(format!(
-                        "Rogue socket event {event_id}",
-                    )));
-                }
-            };
+        // If the socket is missing, then "check in" the conversation so we can properly
+        // deregister the peer later.
+        let Some(mut convo) = self.peers.remove(&event_id) else {
+            debug!("{:?}: Rogue socket event {}", &self.local_peer, event_id);
+            return Err(net_error::PeerNotConnected(format!(
+                "Rogue socket event {event_id}",
+            )));
+        };
+        let Some(mut client_sock) = self.transport.take_stream(event_id) else {
+            debug!("{:?}: Rogue socket event {}", &self.local_peer, event_id);
+            self.peers.insert(event_id, convo);
+            return Err(net_error::PeerNotConnected(format!(
+                "Rogue socket event {event_id}",
+            )));
+        };
 
         let res = todo(self, &mut convo, &mut client_sock);
 
         // "check in"
         self.peers.insert(event_id, convo);
-        self.sockets.insert(event_id, client_sock);
+        self.transport.restore_stream(client_sock);
 
         Ok(res)
     }
 
     /// Process network traffic on a p2p conversation.
-    /// Returns list of unhandled messages, and whether or not the convo is still alive.
+    /// Stops handling queued messages once `deadline` passes, unless the socket has failed: such
+    /// a conversation is dropped after this pass, so everything it already sent is handled now.
+    /// Returns list of unhandled messages, whether or not the convo is still alive, and whether
+    /// or not it must be revisited next pass.
     fn process_p2p_conversation(
         &mut self,
         event_id: usize,
@@ -2367,11 +2356,46 @@ impl PeerNetwork {
         chainstate: &mut StacksChainState,
         dns_client_opt: &mut Option<&mut DNSClient>,
         ibd: bool,
-    ) -> Result<(Vec<StacksMessage>, bool), net_error> {
+        deadline: Option<Instant>,
+    ) -> Result<ConvoPassResult, net_error> {
         self.with_p2p_convo(event_id, |network, convo, client_sock| {
             // get incoming bytes and update the state of this conversation.
-            let mut convo_dead = false;
-            if let Err(e) = convo.recv(client_sock) {
+            // If `max_inbound_messages_per_pass` or `max_inbound_processing_ms` left messages
+            // queued from the last pass, don't read more until they're handled: reading into a
+            // non-empty inbox could overflow it (which kills the conversation).  The unread bytes
+            // stay in the socket buffer, which is what pushes back on the remote peer.  The
+            // caller keeps this conversation in `pending_inbound_convos` so the socket is read
+            // again once the backlog is drained.
+            let mut convo_dead = network.broken_inbound_convos.remove(&event_id);
+            let inbox_backlog = convo.connection.inbox_len();
+            let deferred_recv = inbox_backlog > 0;
+            if convo_dead {
+                // a send failed after the last pass left work on this conversation, so it's
+                // dropped after this pass.  Read whatever the remote peer sent before it hung up.
+                debug!(
+                    "{:?}: Socket on event {} failed with work left over; draining {:?}",
+                    &network.get_local_peer(),
+                    event_id,
+                    &client_sock
+                );
+                if let Err(e) = convo.recv(client_sock) {
+                    debug!(
+                        "{:?}: Failed to receive data on event {} (socket {:?}): {:?}",
+                        &network.get_local_peer(),
+                        event_id,
+                        &client_sock,
+                        &e
+                    );
+                }
+            } else if deferred_recv {
+                debug!(
+                    "{:?}: {} messages still queued on event {}; not reading from socket {:?} this pass",
+                    &network.get_local_peer(),
+                    inbox_backlog,
+                    event_id,
+                    &client_sock
+                );
+            } else if let Err(e) = convo.recv(client_sock) {
                 match e {
                     net_error::PermanentlyDrained => {
                         // socket got closed, but we might still have pending unsolicited messages
@@ -2397,8 +2421,22 @@ impl PeerNetwork {
 
             // react to inbound messages -- do we need to send something out, or fulfill requests
             // to other threads?  Try to chat even if the recv() failed, since we'll want to at
-            // least drain the conversation inbox.
-            let unhandled = match convo.chat(network, sortdb, chainstate, dns_client_opt, ibd) {
+            // least drain the conversation inbox: the conversation is dropped after this pass,
+            // and solicited replies in its inbox still have handles waiting on them.  Such a
+            // drain ignores the per-pass limits; it is bounded by `inbox_maxlen` instead.
+            let budget = if convo_dead {
+                InboundBudget::unbounded()
+            } else {
+                InboundBudget::new(convo.connection.options.max_inbound_messages_per_pass, deadline)
+            };
+            let mut unhandled = match convo.chat_within(
+                network,
+                sortdb,
+                chainstate,
+                dns_client_opt,
+                ibd,
+                budget,
+            ) {
                 Err(e) => {
                     debug!(
                         "Failed to converse on event {} (socket {:?}): {:?}",
@@ -2419,30 +2457,66 @@ impl PeerNetwork {
                         event_id, &client_sock, &e
                     );
                     convo_dead = true;
+
+                    // the conversation is dropped after this pass, so drain whatever the limits
+                    // left queued, as when recv() fails.  If the socket was left unread because
+                    // of a backlog, this is how we find out that the remote peer hung up, and it
+                    // may have sent more before it did, so read that too.
+                    if deferred_recv {
+                        if let Err(e) = convo.recv(client_sock) {
+                            debug!(
+                                "{:?}: Failed to receive data on event {} (socket {:?}): {:?}",
+                                &network.get_local_peer(),
+                                event_id,
+                                &client_sock,
+                                &e
+                            );
+                        }
+                    }
+                    if convo.connection.inbox_len() > 0 {
+                        match convo.chat_within(
+                            network,
+                            sortdb,
+                            chainstate,
+                            dns_client_opt,
+                            ibd,
+                            InboundBudget::unbounded(),
+                        ) {
+                            Err(e) => {
+                                debug!(
+                                    "Failed to converse on event {} (socket {:?}): {:?}",
+                                    event_id, &client_sock, &e
+                                );
+                            }
+                            Ok(mut unhandled_messages) => {
+                                unhandled.append(&mut unhandled_messages)
+                            }
+                        }
+                    }
                 }
             }
-            (unhandled, !convo_dead)
+            ConvoPassResult {
+                unhandled,
+                alive: !convo_dead,
+                revisit: !convo_dead && (deferred_recv || convo.connection.inbox_len() > 0),
+            }
         })
     }
 
     /// Process any newly-connecting sockets
-    fn process_connecting_sockets(&mut self, poll_state: &mut NetworkPollState) {
-        for event_id in poll_state.ready.iter() {
-            if self.connecting.contains_key(event_id) {
-                let ConnectingPeer {
-                    socket, outbound, ..
-                } = self.connecting.remove(event_id).unwrap();
-                let sock_str = format!("{:?}", &socket);
-                if let Err(_e) = self.register_peer(*event_id, socket, outbound) {
+    fn process_connecting_sockets(&mut self, events: &TransportEvents) {
+        for event_id in events.ready.iter() {
+            if let Some(ConnectingPeer { outbound, .. }) = self.connecting.remove(event_id) {
+                if let Err(_e) = self.register_peer(*event_id, outbound) {
                     debug!(
-                        "{:?}: Failed to register connecting socket on event {} ({}): {:?}",
-                        &self.local_peer, event_id, sock_str, &_e
+                        "{:?}: Failed to register connecting socket on event {}: {:?}",
+                        &self.local_peer, event_id, &_e
                     );
                     continue;
                 }
                 debug!(
-                    "{:?}: Registered peer on event {}: {:?} (outbound={})",
-                    &self.local_peer, event_id, sock_str, outbound
+                    "{:?}: Registered peer on event {} (outbound={})",
+                    &self.local_peer, event_id, outbound
                 );
             }
         }
@@ -2450,6 +2524,9 @@ impl PeerNetwork {
 
     /// Process sockets that are ready, but specifically inbound or outbound only.
     /// Advance the state of all such conversations with remote peers.
+    /// Conversations left over from the last pass are processed first.  Stops handling messages
+    /// once `max_inbound_processing_ms` has elapsed, and remembers the conversations it skipped
+    /// (and the ones with messages still queued or sockets left unread) for the next pass.
     /// Return the list of events that correspond to failed conversations, as well as the set of
     /// unhandled messages grouped by event_id.
     fn process_ready_sockets(
@@ -2457,21 +2534,61 @@ impl PeerNetwork {
         sortdb: &SortitionDB,
         chainstate: &mut StacksChainState,
         dns_client_opt: &mut Option<&mut DNSClient>,
-        poll_state: &mut NetworkPollState,
+        events: &TransportEvents,
         ibd: bool,
     ) -> (Vec<DropPeer>, HashMap<usize, Vec<StacksMessage>>) {
         let mut to_remove = vec![];
         let mut unhandled: HashMap<usize, Vec<StacksMessage>> = HashMap::new();
 
-        for event_id in &poll_state.ready {
-            let (mut convo_unhandled, alive) = match self.process_p2p_conversation(
+        let mut event_ids = mem::take(&mut self.pending_inbound_convos);
+        event_ids.retain(|event_id| self.peers.contains_key(event_id));
+        let mut seen: HashSet<usize> = event_ids.iter().copied().collect();
+        for event_id in events.ready.iter() {
+            if seen.insert(*event_id) {
+                event_ids.push(*event_id);
+            }
+        }
+
+        let max_processing_ms = self.connection_opts.max_inbound_processing_ms;
+        let deadline = (max_processing_ms > 0)
+            .then(|| Instant::now().checked_add(Duration::from_millis(max_processing_ms)))
+            .flatten();
+        #[cfg(test)]
+        let deadline = if self.test_inbound_deadline_passed {
+            Some(Instant::now())
+        } else {
+            deadline
+        };
+        let mut processed = 0;
+        let mut leftover = vec![];
+
+        for event_id in event_ids.iter() {
+            // always make progress on at least one conversation
+            if processed > 0 && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                debug!(
+                    "{:?}: spent over {}ms processing {} conversations; deferring {} to the next pass",
+                    &self.local_peer,
+                    max_processing_ms,
+                    processed,
+                    event_ids.len().saturating_sub(processed)
+                );
+                break;
+            }
+            processed += 1;
+
+            let ConvoPassResult {
+                unhandled: mut convo_unhandled,
+                alive,
+                revisit,
+            } = match self.process_p2p_conversation(
                 *event_id,
                 sortdb,
                 chainstate,
                 dns_client_opt,
                 ibd,
+                deadline,
             ) {
-                Ok((convo_unhandled, alive)) => (convo_unhandled, alive),
+                Ok(res) => res,
                 Err(e) => {
                     let convo = self.get_p2p_convo(*event_id);
                     debug!(
@@ -2493,6 +2610,10 @@ impl PeerNetwork {
                     continue;
                 }
             };
+
+            if revisit {
+                leftover.push(*event_id);
+            }
 
             if !alive {
                 let convo = self.get_p2p_convo(*event_id);
@@ -2522,7 +2643,18 @@ impl PeerNetwork {
             }
         }
 
+        // conversations we never got to go before ones we already served this pass
+        let mut skipped = event_ids.split_off(processed);
+        skipped.append(&mut leftover);
+        self.pending_inbound_convos = skipped;
+
         (to_remove, unhandled)
+    }
+
+    /// Do we need to call .run() again, shortly, to process inbound messages left over from the
+    /// last pass?
+    pub fn has_pending_inbound_work(&self) -> bool {
+        !self.pending_inbound_convos.is_empty()
     }
 
     /// Get stats for a neighbor
@@ -2604,20 +2736,19 @@ impl PeerNetwork {
         for (event_id, peer) in self.connecting.iter() {
             if peer.timestamp + self.connection_opts.connect_timeout < now {
                 debug!(
-                    "{:?}: Disconnect unresponsive connecting peer {:?} (event {} neighbor {}): timed out after {} ({} < {})s",
+                    "{:?}: Disconnect unresponsive connecting peer (event {} neighbor {}): timed out after {} ({} < {})s",
                     &self.local_peer,
-                    &peer.socket,
                     event_id,
                     &peer.nk,
-                    self.connection_opts.timeout,
-                    peer.timestamp + self.connection_opts.timeout,
+                    self.connection_opts.connect_timeout,
+                    peer.timestamp + self.connection_opts.connect_timeout,
                     now
                 );
                 to_remove.push(DropPeer {
                     address: peer.nk.addrbytes.clone(),
                     port: peer.nk.port,
                     reason: DropReason::Unresponsive {
-                        timeout: self.connection_opts.timeout,
+                        timeout: self.connection_opts.connect_timeout,
                         last_seen: peer.timestamp,
                         status: PeerStatus::Connecting,
                     },
@@ -2816,8 +2947,10 @@ impl PeerNetwork {
 
     /// Flush relayed message handles, but don't block.
     /// Drop broken handles.
-    /// Return the list of broken conversation event IDs
-    fn flush_relay_handles(&mut self) -> Vec<DropPeer> {
+    /// Return the list of broken conversation event IDs, except for the ones with inbound work
+    /// left over from the last pass, which are kept in `broken_inbound_convos` until the next
+    /// pass drains them.
+    pub(crate) fn flush_relay_handles(&mut self) -> Vec<DropPeer> {
         let mut broken = vec![];
         let mut drained = vec![];
 
@@ -2866,7 +2999,15 @@ impl PeerNetwork {
                     Ok(Err(e)) | Err(e) => {
                         // connection broken; next list
                         debug!("Relay handle broken to event {event_id}");
-                        if let Some(peer) = self.peers.get(event_id) {
+                        if self.pending_inbound_convos.contains(event_id) {
+                            // the last pass left inbound work on this conversation, so let the
+                            // next pass drain it before dropping the peer
+                            debug!(
+                                "{:?}: Event {event_id} has inbound work left over; dropping it after the next pass",
+                                &self.local_peer
+                            );
+                            self.broken_inbound_convos.insert(*event_id);
+                        } else if let Some(peer) = self.peers.get(event_id) {
                             broken.push(DropPeer {
                                 address: peer.peer_addrbytes.clone(),
                                 port: peer.peer_port,
@@ -3875,6 +4016,33 @@ impl PeerNetwork {
     /// that the epoch 2.x state machines are still needed to download the final epoch 2.x blocks.
     pub(crate) fn need_epoch2_state_machines(&self, epoch_id: StacksEpochId) -> bool {
         !(epoch_id >= StacksEpochId::Epoch30 && self.stacks_tip.is_nakamoto)
+    }
+
+    /// Can epoch 2.x blocks still be processed or orphaned by this node?
+    /// The chains coordinator keeps running its epoch 2.x handler throughout the first Nakamoto
+    /// reward cycle, and afterwards only until the Stacks tip is a Nakamoto block.  So the epoch
+    /// 2.x chainstate is final only once the Stacks tip is a Nakamoto block AND the burnchain tip
+    /// is past the first Nakamoto reward cycle.
+    pub(crate) fn epoch2_chainstate_is_final(&self) -> bool {
+        if !self.stacks_tip.is_nakamoto {
+            return false;
+        }
+        let Some(epoch3) = self.epochs.get(StacksEpochId::Epoch30) else {
+            return false;
+        };
+        let Some(first_nakamoto_reward_cycle) = self
+            .burnchain
+            .block_height_to_reward_cycle(epoch3.start_height)
+        else {
+            return false;
+        };
+        let Some(current_reward_cycle) = self
+            .burnchain
+            .block_height_to_reward_cycle(self.burnchain_tip.block_height)
+        else {
+            return false;
+        };
+        current_reward_cycle > first_nakamoto_reward_cycle
     }
 
     /// Do the actual work in the state machine.
@@ -4994,6 +5162,16 @@ impl PeerNetwork {
         Ok(ret)
     }
 
+    /// Hand the poller's results to the p2p transport, and get back what happened to its
+    /// connections.
+    fn process_transport_poll(
+        &mut self,
+        poll_states: &mut HashMap<usize, NetworkPollState>,
+    ) -> Result<TransportEvents, net_error> {
+        let network = self.network.as_mut().ok_or(net_error::NotConnected)?;
+        Ok(self.transport.process_poll(network, poll_states))
+    }
+
     /// Update p2p networking state.
     /// -- accept new connections
     /// -- send data on ready sockets
@@ -5009,7 +5187,7 @@ impl PeerNetwork {
         mut dns_client_opt: Option<&mut DNSClient>,
         download_backpressure: bool,
         ibd: bool,
-        mut poll_state: NetworkPollState,
+        p2p_events: TransportEvents,
     ) {
         if self.network.is_none() {
             warn!("{:?}: network not connected", &self.local_peer);
@@ -5017,22 +5195,17 @@ impl PeerNetwork {
         }
 
         // set up new inbound conversations
-        self.process_new_sockets(&mut poll_state);
+        self.process_new_sockets(&p2p_events);
 
         // set up sockets that have finished connecting
-        self.process_connecting_sockets(&mut poll_state);
+        self.process_connecting_sockets(&p2p_events);
 
         // find out who is inbound and unauthenticated
         let unauthenticated_inbounds = self.find_unauthenticated_inbound_convos();
 
         // run existing conversations, clear out broken ones, and get back messages forwarded to us
-        let (drop_peers, unsolicited_messages) = self.process_ready_sockets(
-            sortdb,
-            chainstate,
-            &mut dns_client_opt,
-            &mut poll_state,
-            ibd,
-        );
+        let (drop_peers, unsolicited_messages) =
+            self.process_ready_sockets(sortdb, chainstate, &mut dns_client_opt, &p2p_events, ibd);
         for peer in drop_peers {
             debug!(
                 "{:?}: Failed connection on peer {}",
@@ -5474,9 +5647,7 @@ impl PeerNetwork {
             Some(ref mut network) => network.poll(poll_timeout),
         }?;
 
-        let p2p_poll_state = poll_states
-            .remove(&self.p2p_network_handle)
-            .expect("BUG: no poll state for p2p network handle");
+        let p2p_events = self.process_transport_poll(&mut poll_states)?;
         let http_poll_state = poll_states
             .remove(&self.http_network_handle)
             .expect("BUG: no poll state for http network handle");
@@ -5563,7 +5734,7 @@ impl PeerNetwork {
             dns_client_opt,
             download_backpressure,
             ibd,
-            p2p_poll_state,
+            p2p_events,
         );
 
         self.log_neighbors();
@@ -5718,10 +5889,10 @@ mod test {
                         Some(ref mut network) => network.poll(100).unwrap(),
                     };
 
-                    let mut p2p_poll_state = poll_states.remove(&p2p.p2p_network_handle).unwrap();
+                    let p2p_events = p2p.process_transport_poll(&mut poll_states).unwrap();
 
-                    p2p.process_new_sockets(&mut p2p_poll_state);
-                    p2p.process_connecting_sockets(&mut p2p_poll_state);
+                    p2p.process_new_sockets(&p2p_events);
+                    p2p.process_connecting_sockets(&p2p_events);
                     total_disconnected += p2p.disconnect_unresponsive();
 
                     let ne = p2p.network.as_ref().unwrap().num_events();
@@ -5879,10 +6050,10 @@ mod test {
                         Some(ref mut network) => network.poll(100).unwrap(),
                     };
 
-                    let mut p2p_poll_state = poll_state.remove(&p2p.p2p_network_handle).unwrap();
+                    let p2p_events = p2p.process_transport_poll(&mut poll_state).unwrap();
 
-                    p2p.process_new_sockets(&mut p2p_poll_state);
-                    p2p.process_connecting_sockets(&mut p2p_poll_state);
+                    p2p.process_new_sockets(&p2p_events);
+                    p2p.process_connecting_sockets(&p2p_events);
 
                     let mut banned = p2p.process_bans().unwrap();
                     if !banned.is_empty() {
@@ -5936,18 +6107,55 @@ mod test {
         let comms = PeerNetworkComms::new();
         assert!(!comms.is_neighbor_connecting(&peer_1.network, &nk));
 
-        let sock = mio::net::TcpStream::connect(&SocketAddr::from((
-            [127, 0, 0, 1],
-            peer_1.config.server_port,
-        )))
-        .unwrap();
         peer_1.network.connecting.insert(
             1,
-            ConnectingPeer::new(sock, true, get_epoch_time_secs(), nk.clone()),
+            ConnectingPeer::new(true, get_epoch_time_secs(), nk.clone()),
         );
 
         assert!(peer_1.network.is_connecting(1));
         assert!(peer_1.network.is_connecting_neighbor(&nk));
         assert!(comms.is_neighbor_connecting(&peer_1.network, &nk));
+    }
+
+    #[test]
+    fn test_disconnect_unresponsive_connecting_peer() {
+        let peer_1_config = TestPeerConfig::new(function_name!(), 0, 0);
+        let peer_2_config = TestPeerConfig::new(function_name!(), 0, 0);
+        let mut peer_1 = TestPeer::new(peer_1_config);
+        let peer_2 = TestPeer::new(peer_2_config);
+        let nk = peer_2.to_neighbor().addr;
+        let comms = PeerNetworkComms::new();
+
+        let num_events = peer_1.network.network.as_ref().unwrap().num_events();
+        let event_id = peer_1.network.connect_peer(&nk).unwrap();
+        assert!(peer_1.network.is_connecting(event_id));
+        assert!(comms.is_neighbor_connecting(&peer_1.network, &nk));
+        assert_eq!(
+            peer_1.network.network.as_ref().unwrap().num_events(),
+            num_events + 1
+        );
+
+        // not timed out yet
+        assert_eq!(peer_1.network.disconnect_unresponsive(), 0);
+        assert!(peer_1.network.is_connecting(event_id));
+
+        // pretend the connection attempt started long ago
+        peer_1
+            .network
+            .connecting
+            .get_mut(&event_id)
+            .unwrap()
+            .timestamp = 0;
+        assert_eq!(peer_1.network.disconnect_unresponsive(), 1);
+
+        // the attempt is gone, so callers like `PeerNetworkComms` and StackerDB sync will retry
+        // it, and its socket is no longer registered
+        assert!(!peer_1.network.is_connecting(event_id));
+        assert!(!peer_1.network.is_connecting_neighbor(&nk));
+        assert!(!comms.is_neighbor_connecting(&peer_1.network, &nk));
+        assert_eq!(
+            peer_1.network.network.as_ref().unwrap().num_events(),
+            num_events
+        );
     }
 }

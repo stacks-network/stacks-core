@@ -461,6 +461,17 @@ impl SequenceData {
         Ok(out)
     }
 
+    /// [`Self::element_size`] to charge for in `epoch`; see
+    /// [`TypeSignature::charged_size`].
+    pub fn charged_element_size(&self, epoch: &StacksEpochId) -> Result<u32, ClarityTypeError> {
+        match self {
+            SequenceData::List(data) => {
+                data.type_signature.get_list_item_type().charged_size(epoch)
+            }
+            _ => self.element_size(),
+        }
+    }
+
     pub fn len(&self) -> usize {
         match &self {
             SequenceData::Buffer(data) => data.items().len(),
@@ -1089,6 +1100,11 @@ impl Value {
         TypeSignature::type_of(self)?.size()
     }
 
+    /// Size to charge for this value in `epoch`; see [`TypeSignature::charged_size`].
+    pub fn charged_size(&self, epoch: &StacksEpochId) -> Result<u32, ClarityTypeError> {
+        TypeSignature::type_of(self)?.charged_size(epoch)
+    }
+
     pub fn depth(&self) -> Result<u8, ClarityTypeError> {
         Ok(TypeSignature::type_of(self)?.depth())
     }
@@ -1284,6 +1300,10 @@ impl Value {
     pub fn string_utf8_from_bytes(bytes: Vec<u8>) -> Result<Value, ClarityTypeError> {
         let validated_utf8_str =
             str::from_utf8(&bytes).map_err(|_| ClarityTypeError::InvalidUtf8Encoding)?;
+
+        // check the string size before allocating a Vec<u8> per codepoint below
+        StringUTF8Length::try_from(validated_utf8_str.chars().count())?;
+
         let data = validated_utf8_str
             .chars()
             .map(|char| {
@@ -1292,8 +1312,6 @@ impl Value {
                 encoded_char
             })
             .collect::<Vec<_>>();
-        // check the string size
-        StringUTF8Length::try_from(data.len())?;
 
         Ok(Value::Sequence(SequenceData::String(CharType::UTF8(
             UTF8Data { data },
