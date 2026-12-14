@@ -3965,6 +3965,11 @@ fn multiple_miners_mock_sign_epoch_25() {
         |_| {},
         |config| {
             config.miner.pre_nakamoto_mock_signing = true;
+            // With the usual test prepare length of 5, two epoch 2.x miners forking 3/2 across
+            // a prepare phase both reach the regtest anchor threshold of 2, and the node panics
+            // on a second anchor block. A length of 3 restores the invariant asserted by
+            // `PoxConstants::new`: `anchor_threshold > prepare_length / 2`.
+            config.burnchain.pox_prepare_length = Some(3);
             let epochs = config.burnchain.epochs.as_mut().unwrap();
             epochs.truncate_after(StacksEpochId::Epoch30);
             epochs[StacksEpochId::Epoch25].end_height = 251;
