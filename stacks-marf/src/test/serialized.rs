@@ -18,10 +18,11 @@
 use std::io::Read;
 use std::{assert_matches, fs, io};
 
+use rusqlite::Connection;
 use stacks_common::types::chainstate::{BlockHeaderHash, TrieHash};
 
 use crate::blob_layout::{BlobHeader, READER_PREFIX_LEN};
-use crate::marf::{MARFOpenOpts, MarfConnection, MARF};
+use crate::marf::{MARFOpenOpts, MarfConnection, MarfTransaction, MARF};
 use crate::test::opts;
 use crate::trie::Trie;
 use crate::{trie_sql, ClarityMarfTrieId, Error, MARFValue};
@@ -32,6 +33,8 @@ const PLACEHOLDER: BlockHeaderHash = BlockHeaderHash([0; 32]);
 const PARENT: BlockHeaderHash = BlockHeaderHash([1; 32]);
 /// Destination identity assigned during promotion.
 const TARGET: BlockHeaderHash = BlockHeaderHash([2; 32]);
+/// Provisional identity opened after another extension was serialized.
+const OTHER: BlockHeaderHash = BlockHeaderHash([3; 32]);
 
 /// Seed a parent; larger key counts allow compressed extensions to contain patches.
 fn setup(path: &str, options: &MARFOpenOpts, key_count: usize) -> MARF<BlockHeaderHash> {
@@ -85,6 +88,28 @@ fn assert_absent(marf: &MARF<BlockHeaderHash>, target: &BlockHeaderHash) {
     );
 }
 
+/// Count rows as seen by `conn`, including a transaction's uncommitted writes.
+fn count_rows(conn: &Connection, table: &str) -> u32 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+/// Serialize an extension inside a savepoint, then roll back so its lock row returns.
+fn serialize_and_restore_lock(tx: &mut MarfTransaction<BlockHeaderHash>) -> Vec<u8> {
+    tx.begin(&PARENT, &PLACEHOLDER).unwrap();
+    tx.sqlite_tx().execute_batch("SAVEPOINT serialize").unwrap();
+    let bytes = tx.serialize_and_discard().unwrap();
+    // Move the read cursor so lock release cannot depend on it.
+    tx.with_conn(|conn| conn.open_block(&PARENT)).unwrap();
+    tx.sqlite_tx()
+        .execute_batch("ROLLBACK TO serialize; RELEASE serialize")
+        .unwrap();
+    assert_eq!(count_rows(tx.sqlite_tx(), "block_extension_locks"), 1);
+    bytes
+}
+
 /// Both sealing paths return the same bytes, clear the extension and ancestor cache, and register nothing.
 #[rstest]
 #[case::immediate(&opts::OPTS_IMM)]
@@ -131,32 +156,79 @@ fn serialized_extension_contract(#[case] marf_opts: &MARFOpenOpts) {
     }
 }
 
-/// Savepoint recovery releases a serialized extension's lock independently of the read cursor.
-#[test]
-fn serialized_extension_savepoint_recovery() {
+/// Promotion releases a serialized extension's lock restored by savepoint rollback,
+/// independently of the read cursor and of any extension opened since.
+#[rstest]
+#[case::nothing_open(false)]
+#[case::other_extension_open(true)]
+fn serialized_extension_savepoint_recovery(#[case] reopen: bool) {
     let mut marf = setup(":memory:", &opts::OPTS_IMM, 1);
     let parent_root = marf.get_root_hash_at(&PARENT).unwrap();
     let mut tx = marf.begin_tx().unwrap();
-    tx.begin(&PARENT, &PLACEHOLDER).unwrap();
-    tx.sqlite_tx().execute_batch("SAVEPOINT serialize").unwrap();
-    tx.serialize_and_discard().unwrap();
-    tx.with_conn(|conn| conn.open_block(&PARENT)).unwrap();
-    tx.sqlite_tx()
-        .execute_batch("ROLLBACK TO serialize; RELEASE serialize")
-        .unwrap();
-    assert_eq!(
-        tx.sqlite_tx()
-            .query_row("SELECT COUNT(*) FROM block_extension_locks", [], |row| row
-                .get::<_, u32>(
-                0
-            ))
-            .unwrap(),
-        1
-    );
-    tx.discard_trie_and_commit().unwrap();
+    let bytes = serialize_and_restore_lock(&mut tx);
+    if reopen {
+        tx.begin(&PARENT, &OTHER).unwrap();
+    }
+    tx.promote_from(&TARGET, bytes.len() as u64, |_, writer| {
+        Ok(writer.write_all(&bytes)?)
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(count_rows(marf.sqlite_conn(), "block_extension_locks"), 0);
     assert_eq!(marf.get_root_hash_at(&PARENT).unwrap(), parent_root);
-    marf.begin(&PARENT, &PLACEHOLDER).unwrap();
-    marf.drop_current();
+    assert_absent(&marf, &PLACEHOLDER);
+}
+
+/// Committing releases a serialized extension's lock restored by savepoint rollback and keeps
+/// the transaction's other writes.
+#[rstest]
+#[case::commit(false)]
+#[case::commit_to_other_extension(true)]
+fn serialized_extension_commit_releases_restored_lock(#[case] commit_to_other: bool) {
+    let mut marf = setup(":memory:", &opts::OPTS_IMM, 1);
+    marf.sqlite_conn()
+        .execute_batch("CREATE TABLE marker(value INTEGER)")
+        .unwrap();
+    let mut tx = marf.begin_tx().unwrap();
+    tx.sqlite_tx()
+        .execute("INSERT INTO marker VALUES(1)", [])
+        .unwrap();
+    serialize_and_restore_lock(&mut tx);
+    if commit_to_other {
+        tx.begin(&PARENT, &OTHER).unwrap();
+        tx.commit_to(&TARGET).unwrap();
+    } else {
+        tx.commit().unwrap();
+    }
+    assert_eq!(count_rows(marf.sqlite_conn(), "block_extension_locks"), 0);
+    assert_eq!(count_rows(marf.sqlite_conn(), "marker"), 1);
+    assert_absent(&marf, &PLACEHOLDER);
+}
+
+/// Committing to a block without an open extension fails and rolls back the transaction.
+#[rstest]
+#[case::after_serialize(false)]
+#[case::after_promote(true)]
+fn serialized_extension_commit_to_requires_open_extension(#[case] promote: bool) {
+    let mut marf = setup(":memory:", &opts::OPTS_IMM, 1);
+    marf.sqlite_conn()
+        .execute_batch("CREATE TABLE marker(value INTEGER)")
+        .unwrap();
+    let mut tx = marf.begin_tx().unwrap();
+    tx.sqlite_tx()
+        .execute("INSERT INTO marker VALUES(1)", [])
+        .unwrap();
+    tx.begin(&PARENT, &PLACEHOLDER).unwrap();
+    let bytes = tx.serialize_and_discard().unwrap();
+    if promote {
+        tx.promote_from(&TARGET, bytes.len() as u64, |_, writer| {
+            Ok(writer.write_all(&bytes)?)
+        })
+        .unwrap();
+    }
+    assert_matches!(tx.commit_to(&TARGET), Err(Error::NotOpenedError));
+    assert_eq!(count_rows(marf.sqlite_conn(), "marker"), 0);
+    assert_absent(&marf, &TARGET);
 }
 
 /// Promotion preserves bytes and ancestor references even when another fork takes the next row ID.
