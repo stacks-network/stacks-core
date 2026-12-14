@@ -50,6 +50,12 @@ pub static TEST_REJECT_ALL_BLOCK_PROPOSAL_REASON: LazyLock<TestFlag<RejectReason
 pub static TEST_IGNORE_ALL_BLOCK_PROPOSALS: LazyLock<TestFlag<Vec<StacksPublicKey>>> =
     LazyLock::new(TestFlag::default);
 
+/// A global variable that can be used to ignore the block proposals with the listed signer
+/// signature hashes, for all signers. Use it to keep a proposal ignored after unsetting
+/// [`TEST_IGNORE_ALL_BLOCK_PROPOSALS`]: a signer may read it late, and the miner re-sends it.
+pub static TEST_IGNORE_BLOCK_PROPOSALS: LazyLock<TestFlag<Vec<Sha512Trunc256Sum>>> =
+    LazyLock::new(TestFlag::default);
+
 /// A global variable that can be used to pause broadcasting the block to the network
 pub static TEST_PAUSE_BLOCK_BROADCAST: LazyLock<TestFlag<bool>> = LazyLock::new(TestFlag::default);
 
@@ -374,12 +380,15 @@ impl Signer {
         }
     }
 
-    /// Ignore block proposals if the TEST_IGNORE_ALL_BLOCK_PROPOSALS flag is set for the signer's public key
-    pub fn test_ignore_all_block_proposals(&self, block_proposal: &BlockProposal) -> bool {
+    /// Ignore the block proposal if TEST_IGNORE_ALL_BLOCK_PROPOSALS lists the signer's public
+    /// key or TEST_IGNORE_BLOCK_PROPOSALS lists the proposal
+    pub fn test_ignore_block_proposal(&self, block_proposal: &BlockProposal) -> bool {
         let public_keys = TEST_IGNORE_ALL_BLOCK_PROPOSALS.get();
-        if public_keys.contains(
-            &stacks_common::types::chainstate::StacksPublicKey::from_private(&self.private_key),
-        ) {
+        if public_keys.contains(&StacksPublicKey::from_private(&self.private_key))
+            || TEST_IGNORE_BLOCK_PROPOSALS
+                .get()
+                .contains(&block_proposal.block.header.signer_signature_hash())
+        {
             warn!("{self}: Ignoring block proposal due to testing directive";
                 "block_id" => %block_proposal.block.block_id(),
                 "height" => block_proposal.block.header.chain_length,
