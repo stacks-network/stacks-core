@@ -1531,7 +1531,7 @@ impl ClarityDatabase<'_> {
         let query_tip = self.eval_tip_block_id()?;
         let block_epoch = self.get_stacks_epoch_for_block(&id_bhh)?;
         if epoch_id.checks_block_reward_is_written()
-            && !self.is_block_reward_written_at_eval_tip(block_height, &block_epoch, &query_tip)?
+            && !self.is_block_reward_written_at_eval_tip(block_height, block_epoch)?
         {
             return Ok(None);
         }
@@ -1554,21 +1554,30 @@ impl ClarityDatabase<'_> {
     fn is_block_reward_written_at_eval_tip(
         &mut self,
         block_height: u32,
-        block_epoch: &StacksEpochId,
-        eval_tip: &StacksBlockId,
+        block_epoch: StacksEpochId,
     ) -> Result<bool, VmExecutionError> {
-        // Only an epoch 2.x block can be the skipped one.
-        if !block_epoch.uses_nakamoto_blocks() && self.is_epoch_2_reward_skipped(block_height)? {
-            return Ok(false);
+        if !block_epoch.uses_nakamoto_blocks() {
+            // An epoch 2.x block writes the reward of the block `MINER_REWARD_MATURITY + 1`
+            // below it. Both heights checked here are below the current height, per the
+            // check in `get_block_reward`.
+            let epoch_2_writer_height = block_height + MINER_REWARD_MATURITY as u32 + 1;
+            if !self.is_nakamoto_block(epoch_2_writer_height)? {
+                return Ok(true);
+            }
+            // The first Nakamoto tenure writes the reward of the block `MINER_REWARD_MATURITY`
+            // below itself, so no block writes the reward of the block that far below the
+            // last epoch 2.x block.
+            if !self.is_nakamoto_block(epoch_2_writer_height - 1)? {
+                return Ok(false);
+            }
         }
 
         let current_tenure = self.get_tenure_height()?;
-        // At a tenure-start block the eval tip is still in the previous tenure. Read-only
-        // calls treat their tip as this block, so at a tenure-start tip they see its reward
-        // as unwritten.
+        // At a tenure-start block the current tenure is not queryable yet: the eval tip is
+        // still in the previous tenure. Read-only calls run as their tip, so at a
+        // tenure-start tip they do not see the reward that tip wrote.
         let eval_tip_tenure = if self
-            .headers_db
-            .get_stacks_height_for_tenure_height(eval_tip, current_tenure)
+            .get_block_height_for_tenure_height(current_tenure)?
             .is_some()
         {
             current_tenure
@@ -1589,24 +1598,12 @@ impl ClarityDatabase<'_> {
         Ok(block_height < first_unwritten_height)
     }
 
-    /// Whether the block at `block_height` is the one epoch 2.x block whose reward is never
-    /// written. The last epoch 2.x block writes the reward of the block
-    /// `MINER_REWARD_MATURITY + 1` below it, but the first Nakamoto tenure writes the reward of
-    /// the block `MINER_REWARD_MATURITY` below itself, which skips the block in between.
-    fn is_epoch_2_reward_skipped(&mut self, block_height: u32) -> Result<bool, VmExecutionError> {
-        // Both heights are below the current height, per the check in `get_block_reward`.
-        // Check the later one first: for most epoch 2.x blocks it is also epoch 2.x.
-        let last_epoch_2_height = block_height + MINER_REWARD_MATURITY as u32;
-        let first_nakamoto_id = self.get_index_block_header_hash(last_epoch_2_height + 1)?;
-        if !self
-            .get_stacks_epoch_for_block(&first_nakamoto_id)?
-            .uses_nakamoto_blocks()
-        {
-            return Ok(false);
-        }
-        let last_epoch_2_id = self.get_index_block_header_hash(last_epoch_2_height)?;
-        Ok(!self
-            .get_stacks_epoch_for_block(&last_epoch_2_id)?
+    /// Whether the block at `block_height`, which must be below the current height, is a
+    /// Nakamoto block.
+    fn is_nakamoto_block(&mut self, block_height: u32) -> Result<bool, VmExecutionError> {
+        let id_bhh = self.get_index_block_header_hash(block_height)?;
+        Ok(self
+            .get_stacks_epoch_for_block(&id_bhh)?
             .uses_nakamoto_blocks())
     }
 
