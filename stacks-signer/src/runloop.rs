@@ -382,6 +382,9 @@ where
     /// was configured from, keyed the same way. A configuration is stale once the node names
     /// a different block for its cycle. None if the node could not name the block.
     reward_set_calculation_blocks: HashMap<u64, Option<StacksBlockId>>,
+    /// The configuration that each registered signer of `stacks_signers` was built from,
+    /// keyed the same way
+    signer_configs: HashMap<u64, SignerConfig>,
     /// The state of the runloop
     pub state: State,
     /// The runloop's view of the burnchain. Only None if the runloop is uninitialized
@@ -415,6 +418,7 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
             stacks_client,
             stacks_signers: HashMap::with_capacity(2),
             reward_set_calculation_blocks: HashMap::with_capacity(2),
+            signer_configs: HashMap::with_capacity(2),
             state: State::Uninitialized,
             burnchain_view: None,
             sortition_state: None,
@@ -532,13 +536,16 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
             .as_ref()
             .expect("FATAL: cannot configure a signer with no burnchain view.")
             .geometry;
+        // Sorted, so that two configurations read from the same slots compare equal
+        let mut signer_slot_ids: Vec<_> = signer_slot_ids.into_values().collect();
+        signer_slot_ids.sort();
         Ok(Some(SignerConfig {
             reward_cycle,
             pox_geometry,
             reward_set,
             signer_mode: signer_config_mode,
             signer_entries,
-            signer_slot_ids: signer_slot_ids.into_values().collect(),
+            signer_slot_ids,
             first_proposal_burn_block_timing: self.config.first_proposal_burn_block_timing,
             stacks_private_key: self.config.stacks_private_key.clone(),
             node_host: self.config.node_host.to_string(),
@@ -580,13 +587,27 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
             }
         };
         let new_signer_config = match self.get_signer_config(reward_cycle) {
+            Ok(Some(new_signer_config))
+                if self.signer_configs.get(&reward_index) == Some(&new_signer_config) =>
+            {
+                // A new calculation block that gives the same configuration, as one usually
+                // does after a fork. Keep the signer, and the proposals, pre-commits, and state
+                // machine view it holds, as we do on any other fork.
+                info!("The reward set of reward cycle {reward_cycle} gives the same signer configuration. Keeping the signer.");
+                self.reward_set_calculation_blocks
+                    .insert(reward_index, calculation_block);
+                return;
+            }
             Ok(Some(new_signer_config)) => {
+                self.signer_configs
+                    .insert(reward_index, new_signer_config.clone());
                 let signer_mode = new_signer_config.signer_mode.clone();
                 let new_signer = Signer::new(&self.stacks_client, new_signer_config);
                 info!("{new_signer} Signer is registered for reward cycle {reward_cycle} as {signer_mode}. Initialized signer state.");
                 ConfiguredSigner::RegisteredSigner(new_signer)
             }
             Ok(None) => {
+                self.signer_configs.remove(&reward_index);
                 warn!("Signer is not registered for reward cycle {reward_cycle}");
                 ConfiguredSigner::not_registered(reward_cycle)
             }
@@ -644,7 +665,7 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
             return false;
         }
         warn!(
-            "The node names a different calculation block for the reward set of reward cycle {reward_cycle} than the one we configured from. Replacing the signer of this cycle, as a restart would.";
+            "The node names a different calculation block for the reward set of reward cycle {reward_cycle} than the one we configured from. Configuring this cycle again.";
             "configured_calculation_block" => %configured_block,
             "current_calculation_block" => %current_block,
         );
@@ -932,6 +953,7 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
         for idx in to_delete {
             self.stacks_signers.remove(&idx);
             self.reward_set_calculation_blocks.remove(&idx);
+            self.signer_configs.remove(&idx);
         }
     }
 }
@@ -1400,7 +1422,7 @@ mod reward_set_refresh_tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use blockstack_lib::chainstate::stacks::boot::{
         NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetV0,
@@ -1414,6 +1436,7 @@ mod reward_set_refresh_tests {
         BlockHeaderHash, ConsensusHash, StacksAddress, StacksBlockId, StacksPrivateKey,
         StacksPublicKey,
     };
+    use stacks_common::util::hash::Sha512Trunc256Sum;
 
     use super::{BurnBlock, ConfiguredSigner, PoxGeometry, RunLoop, SignerBurnView};
     use crate::client::tests::{
@@ -1644,6 +1667,33 @@ mod reward_set_refresh_tests {
             state.malformed_calculation_block = false;
         }
 
+        /// Make the node read the same reward set and slots from `calculation_block`
+        fn move_calculation_block(&self, calculation_block: StacksBlockId) {
+            self.node_state.lock().unwrap().calculation_block = Some(calculation_block);
+        }
+
+        /// The registered signer of `REWARD_CYCLE`
+        fn signer_mut(&mut self) -> &mut Signer {
+            let Some(ConfiguredSigner::RegisteredSigner(signer)) =
+                self.runloop.stacks_signers.get_mut(&(REWARD_CYCLE % 2))
+            else {
+                panic!("The signer is not registered for reward cycle {REWARD_CYCLE}");
+            };
+            signer
+        }
+
+        /// Give the signer in-memory state that only this instance holds, so that a new
+        /// instance can be told from it
+        fn mark_signer(&mut self) {
+            self.signer_mut().submitted_block_proposal =
+                Some((Sha512Trunc256Sum([0x01; 32]), Instant::now()));
+        }
+
+        /// Whether the signer is the instance that `mark_signer` marked
+        fn is_marked_signer(&mut self) -> bool {
+            self.signer_mut().submitted_block_proposal.is_some()
+        }
+
         /// Process a new burn block in the same reward cycle, and return whether the runloop
         /// fetched the cycle's reward set again while doing so
         fn refresh_runloop(&mut self) -> bool {
@@ -1687,16 +1737,55 @@ mod reward_set_refresh_tests {
         let second_block = StacksBlockId([0xc1; 32]);
         let mut fixture = Fixture::new(Some(first_block.clone()));
         assert_eq!(fixture.configured_calculation_block(), Some(first_block));
+        fixture.mark_signer();
 
         fixture.switch_fork(Some(second_block.clone()));
 
         assert!(fixture.refresh_runloop());
+        assert!(!fixture.is_marked_signer());
         assert_eq!(fixture.signer_id(), 1);
         assert_eq!(fixture.configured_calculation_block(), Some(second_block));
 
         // The configuration now matches the node again, so it is left alone
         assert!(!fixture.refresh_runloop());
         assert_eq!(fixture.signer_id(), 1);
+    }
+
+    #[test]
+    fn keeps_the_signer_when_the_new_calculation_block_gives_the_same_configuration() {
+        let first_block = StacksBlockId([0xb1; 32]);
+        let second_block = StacksBlockId([0xc1; 32]);
+        let mut fixture = Fixture::new(Some(first_block));
+        fixture.mark_signer();
+
+        fixture.move_calculation_block(second_block.clone());
+
+        // The reward set is read again, but gives the same configuration, so the signer and
+        // its in-memory state are kept, and only the recorded block moves
+        assert!(fixture.refresh_runloop());
+        assert!(fixture.is_marked_signer());
+        assert_eq!(fixture.signer_id(), 0);
+        assert_eq!(fixture.configured_calculation_block(), Some(second_block));
+
+        assert!(!fixture.refresh_runloop());
+        assert!(fixture.is_marked_signer());
+    }
+
+    #[test]
+    fn reconfigures_when_only_the_signer_slots_change() {
+        // Same reward set, so the same signer ID, but this signer now owns another slot
+        let first_block = StacksBlockId([0xb1; 32]);
+        let second_block = StacksBlockId([0xc1; 32]);
+        let mut fixture = Fixture::new(Some(first_block));
+        fixture.mark_signer();
+
+        fixture.move_calculation_block(second_block.clone());
+        fixture.node_state.lock().unwrap().slot_owners.reverse();
+
+        assert!(fixture.refresh_runloop());
+        assert!(!fixture.is_marked_signer());
+        assert_eq!(fixture.signer_id(), 0);
+        assert_eq!(fixture.configured_calculation_block(), Some(second_block));
     }
 
     #[test]

@@ -133,7 +133,7 @@ impl Network {
 }
 
 /// Signer config mode (whether dry-run or real)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SignerConfigMode {
     /// Dry run operation: signer is not actually registered, the signer
     ///  will not submit stackerdb messages, etc.
@@ -158,7 +158,7 @@ impl std::fmt::Display for SignerConfigMode {
 }
 
 /// The Configuration info needed for an individual signer per reward cycle
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignerConfig {
     /// The reward cycle of the configuration
     pub reward_cycle: u64,
