@@ -241,9 +241,10 @@ fn storage_charges_separate_reads_and_writes() {
 }
 
 /// The functions that write state are the storage writes and asset
-/// mutations that ABI 7.4 forbids in a read-only frame. `frame_open` is
-/// forbidden there only for an allowance kind, which the table cannot say, and
-/// `emit` and `call` are allowed (ABI 7.1, 7.4).
+/// mutations that ABI 7.4 forbids in a read-only frame. `frame_open` and
+/// `call` are forbidden there only for some arguments (an allowance kind, a
+/// non-read-only callee), which the table cannot say, and `emit` is allowed
+/// (ABI 7.1, 7.4).
 #[test]
 fn writers_are_the_read_only_rule() {
     let writers: Vec<_> = HOST_FUNCTIONS

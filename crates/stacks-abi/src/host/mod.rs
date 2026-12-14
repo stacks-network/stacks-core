@@ -232,11 +232,11 @@ impl HostFunction {
     /// term, since each such write is charged as one (ABI 9.2), so the table
     /// has no separate field that could disagree with the charges.
     ///
-    /// `frame_open` is the one other function 7.4 forbids in a read-only
-    /// frame, and only for an allowance kind, which its `kind` argument
-    /// decides at run time, so the host checks it there and this is false for
-    /// it. An event is not a write: a read-only frame keeps its events (ABI
-    /// 7.1).
+    /// 7.4 forbids two more things in a read-only frame, both decided by an
+    /// argument at run time, so the host checks them there and this is false
+    /// for both: `frame_open` of an allowance kind (its `kind`), and `call` of
+    /// a callee that is not `read-only`. An event is not a write: a read-only
+    /// frame keeps its events (ABI 7.1).
     pub fn writes_state(&self) -> bool {
         let is_write = |charge: &Charge| matches!(charge, Charge::Write(_));
         self.charges.iter().any(is_write)
