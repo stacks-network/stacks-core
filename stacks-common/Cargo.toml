@@ -44,7 +44,7 @@ thiserror = { workspace = true }
 # RustCrypto elliptic curve crates
 p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa"] }
 k256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa"] }
-ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+ecdsa = { version = "0.17.1", default-features = false, features = ["algorithm"] }
 
 # Optional dependencies
 getrandom = { version = "0.2", default-features = false, optional = true }
