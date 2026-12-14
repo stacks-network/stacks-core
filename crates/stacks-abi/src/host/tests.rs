@@ -20,7 +20,9 @@ use stacks_common::util::hash::Sha256Sum;
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
 use super::Charge::*;
-use super::{Group, HOST_FUNCTIONS, LEN_NONE, ParamKind, ResultKind, ValType, host_function};
+use super::{
+    Charge, Group, HOST_FUNCTIONS, LEN_NONE, ParamKind, ResultKind, ValType, host_function,
+};
 
 /// Lowercase words of letters and digits joined by one `_` each, starting
 /// with a letter.
@@ -238,21 +240,102 @@ fn storage_charges_separate_reads_and_writes() {
     }
 }
 
+/// A text form of the table that this test defines, one line per function,
+/// so the pin does not depend on Rust's `Debug` output, which may change
+/// between releases. The matches have no wildcard arm, so a new variant does
+/// not compile until it has a form here.
+fn pin_text() -> String {
+    let group = |group: Group| match group {
+        Group::Boundary => "boundary",
+        Group::Context => "context",
+        Group::BlockData => "block-data",
+        Group::Storage => "storage",
+        Group::Assets => "assets",
+        Group::Frames => "frames",
+        Group::Calls => "calls",
+        Group::Events => "events",
+        Group::Crypto => "crypto",
+    };
+    let kind = |kind: ParamKind| match kind {
+        ParamKind::I32 => "i32".to_string(),
+        ParamKind::U128 => "u128".to_string(),
+        ParamKind::Principal => "principal".to_string(),
+        ParamKind::Bytes => "bytes".to_string(),
+        ParamKind::FixedBytes(size) => format!("bytes<{size}>"),
+        ParamKind::Out(size) => format!("out<{size}>"),
+        ParamKind::Buf => "buf".to_string(),
+    };
+    let result = |result: ResultKind| match result {
+        ResultKind::None => "none".to_string(),
+        ResultKind::I32 => "i32".to_string(),
+        ResultKind::Len => "len".to_string(),
+        ResultKind::LenOrNone => "len-or-none".to_string(),
+        ResultKind::Status(codes) => {
+            let codes: Vec<_> = codes.iter().map(i32::to_string).collect();
+            format!("status[{}]", codes.join(", "))
+        }
+        ResultKind::Bool => "bool".to_string(),
+    };
+    let charge = |charge: Charge| match charge {
+        Base => "base".to_string(),
+        Input(param) => format!("input({param})"),
+        Output(param) => format!("output({param})"),
+        Read(count) => format!("read({count})"),
+        Write(count) => format!("write({count})"),
+        ReadBytes(param) => format!("read-bytes({param})"),
+        WrittenBytes(param) => format!("written-bytes({param})"),
+        FrameEntries => "frame-entries".to_string(),
+    };
+    let mut text = String::new();
+    for function in &HOST_FUNCTIONS {
+        let params: Vec<_> = function
+            .params
+            .iter()
+            .map(|param| format!("{}: {}", param.name, kind(param.kind)))
+            .collect();
+        let charges: Vec<_> = function.charges.iter().copied().map(charge).collect();
+        text += &format!(
+            "{} {} ({}) -> {} = {}\n",
+            function.name,
+            group(function.group),
+            params.join(", "),
+            result(function.result),
+            charges.join(" + "),
+        );
+    }
+    text
+}
+
+/// The text form has one line per function, in the notation of the ABI.
+#[test]
+fn pin_text_form() {
+    let text = pin_text();
+    assert_eq!(text.lines().count(), HOST_FUNCTIONS.len());
+    assert!(text.contains(
+        "kv_get storage (key: bytes, out: buf) -> len-or-none = \
+         base + input(key) + read(1) + read-bytes(out) + output(out)\n"
+    ));
+    assert!(text.contains(
+        "secp256k1_recover crypto (hash: bytes<32>, sig: bytes<65>, out: out<33>) \
+         -> status[1, 2] = base\n"
+    ));
+}
+
 /// The table is pinned, so that no change to it goes unnoticed. Once the ABI
 /// version is frozen, its functions, signatures, and status codes never change
 /// and a new function arrives in a new version (ABI 11). The prices its
 /// charge formulas use belong to the fuel schedule, which may change only at
 /// an epoch (ABI 9.2). From then on, a change to the table is a consensus
 /// change: update the digest only for a change meant to be one. The digest is
-/// over the table's derived `Debug` rendering, so a renamed Rust identifier or
-/// a toolchain change in that format also trips it without being an ABI
-/// change; then just update the digest.
+/// over [`pin_text`], which this file defines, so a change to how Rust formats
+/// values does not trip it; a change to `pin_text` itself does, and needs the
+/// digest updated with it.
 #[test]
 fn table_is_pinned() {
-    let digest = Sha256Sum::from_data(format!("{HOST_FUNCTIONS:?}").as_bytes());
+    let digest = Sha256Sum::from_data(pin_text().as_bytes());
     assert_eq!(
         digest.to_hex(),
-        "260f184a90d51706397efd67c053bcbeb925921feaad759e5b29256f6e8073b3",
+        "a4fdb5c81b34212ca54fddab8b23e8a33f4033bb3d987caf267a23a0abeb2dfd",
         "HOST_FUNCTIONS changed: once the ABI version is frozen, this is a \
          consensus change; read the comment on `table_is_pinned` before \
          updating the digest"
