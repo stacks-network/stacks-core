@@ -111,13 +111,43 @@ impl MemoryNetwork {
     }
 
     /// Set the link between the peers bound to ports `a` and `b`, in both directions.
+    /// When it comes back up, closes that were lost while it was down get through, like a
+    /// retransmitted FIN.
     pub fn set_link(&self, a: u16, b: u16, link: Link) {
-        let mut inner = self.lock();
         let key = Self::link_key(a, b);
-        match link {
-            Link::Up => inner.down_links.remove(&key),
-            Link::Down => inner.down_links.insert(key),
+        let pipes = {
+            let mut inner = self.lock();
+            match link {
+                Link::Up => inner.down_links.remove(&key),
+                Link::Down => inner.down_links.insert(key),
+            };
+            if link == Link::Down {
+                return;
+            }
+            Self::live_pipes(&mut inner)
         };
+        for pipe in pipes {
+            let to_notify = {
+                let pipe = pipe.lock().expect("BUG: pipe lock poisoned");
+                if Self::link_key(pipe.dialer.node, pipe.listener.node) != key {
+                    continue;
+                }
+                [Side::Dialer, Side::Listener]
+                    .into_iter()
+                    .filter(|side| pipe.end(side.other()).closed)
+                    .filter_map(|side| pipe.end(side).owner.clone())
+                    .collect::<Vec<_>>()
+            };
+            for (endpoint, id) in to_notify {
+                Endpoint::notify(&endpoint, id);
+            }
+        }
+    }
+
+    /// The connections that are still open on at least one side
+    fn live_pipes(inner: &mut NetworkInner) -> Vec<Arc<Mutex<Pipe>>> {
+        inner.pipes.retain(|pipe| pipe.strong_count() > 0);
+        inner.pipes.iter().filter_map(Weak::upgrade).collect()
     }
 
     /// The link between the peers bound to ports `a` and `b`.
@@ -130,13 +160,10 @@ impl MemoryNetwork {
     }
 
     /// Close every open connection between the peers bound to ports `a` and `b`, as if each had
-    /// been reset.  Both sides see the stream end.  Returns how many connections were closed.
+    /// been reset.  Both sides see the stream end, even if the link between them is down.
+    /// Returns how many connections were closed.
     pub fn disconnect(&self, a: u16, b: u16) -> usize {
-        let pipes: Vec<_> = {
-            let mut inner = self.lock();
-            inner.pipes.retain(|pipe| pipe.strong_count() > 0);
-            inner.pipes.iter().filter_map(Weak::upgrade).collect()
-        };
+        let pipes = Self::live_pipes(&mut self.lock());
         let key = Self::link_key(a, b);
         let mut closed = 0;
         for pipe in pipes {
@@ -149,6 +176,7 @@ impl MemoryNetwork {
                     continue;
                 }
                 closed += 1;
+                pipe.reset = true;
                 [&mut pipe.dialer, &mut pipe.listener]
                     .into_iter()
                     .filter_map(|end| {
@@ -212,6 +240,7 @@ impl MemoryNetwork {
             let pipe = Arc::new(Mutex::new(Pipe {
                 dialer: PipeEnd::new(from_port, Some(dialer)),
                 listener: PipeEnd::new(to_port, None),
+                reset: false,
             }));
             inner.pipes.push(Arc::downgrade(&pipe));
             (listener, remote_addr, pipe)
@@ -270,6 +299,9 @@ impl PipeEnd {
 struct Pipe {
     dialer: PipeEnd,
     listener: PipeEnd,
+    /// Whether `MemoryNetwork::disconnect()` reset the connection.  Unlike a close, a reset
+    /// reaches both sides even while the link is down.
+    reset: bool,
 }
 
 impl Pipe {
@@ -376,6 +408,15 @@ impl fmt::Debug for MemoryStream {
 }
 
 impl MemoryStream {
+    /// The state of the link between the two sides of this connection
+    fn link(&self) -> io::Result<Link> {
+        let (local_node, remote_node) = {
+            let pipe = self.pipe()?;
+            (pipe.end(self.side).node, pipe.end(self.side.other()).node)
+        };
+        Ok(self.net.link(local_node, remote_node))
+    }
+
     fn pipe(&self) -> io::Result<MutexGuard<'_, Pipe>> {
         let pipe = self
             .pipe
@@ -388,8 +429,10 @@ impl MemoryStream {
 impl Read for MemoryStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let side = self.side;
+        let link = self.link()?;
         let mut pipe = self.pipe()?;
-        let remote_closed = pipe.end(side.other()).closed;
+        // a close gets through only while the link is up (see `MemoryNetwork::set_link`)
+        let remote_closed = pipe.end(side.other()).closed && (pipe.reset || link == Link::Up);
         let inbox = &mut pipe.end_mut(side).inbox;
         if inbox.is_empty() {
             if remote_closed || buf.is_empty() {
@@ -409,14 +452,10 @@ impl Write for MemoryStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let side = self.side;
         let (local_owner, remote_owner) = {
-            let (local_node, remote_node) = {
-                let pipe = self.pipe()?;
-                (pipe.end(side).node, pipe.end(side.other()).node)
-            };
-            let link = self.net.link(local_node, remote_node);
-
+            let link = self.link()?;
             let mut pipe = self.pipe()?;
-            if pipe.end(side.other()).closed {
+            // while the link is down, a close from the other side hasn't got through yet
+            if pipe.reset || (link == Link::Up && pipe.end(side.other()).closed) {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             // Like a TCP socket whose send buffer drained, the writer becomes ready again.
@@ -444,6 +483,9 @@ impl Write for MemoryStream {
 
 impl Drop for MemoryStream {
     fn drop(&mut self) {
+        let Ok(link) = self.link() else {
+            return;
+        };
         let Ok(mut pipe) = self.pipe() else {
             return;
         };
@@ -451,7 +493,11 @@ impl Drop for MemoryStream {
         let local = pipe.end_mut(side);
         local.closed = true;
         local.owner = None;
-        let remote_owner = pipe.end(side.other()).owner.clone();
+        // while the link is down, the close is lost until it comes back up
+        let remote_owner = match link {
+            Link::Up => pipe.end(side.other()).owner.clone(),
+            Link::Down => None,
+        };
         drop(pipe);
         if let Some((endpoint, id)) = remote_owner {
             Endpoint::notify(&endpoint, id);
@@ -899,6 +945,41 @@ mod test {
         let mut stream = b.take_stream(inbound).unwrap();
         let mut buf = [0u8; 16];
         assert_eq!(stream.read(&mut buf).unwrap(), 0);
+        b.restore_stream(stream);
+    }
+
+    #[test]
+    fn test_close_lost_while_link_down() {
+        let net = MemoryNetwork::new();
+        let (mut poller_a, mut a) = bound_transport(&net, 1000);
+        let (mut poller_b, mut b) = bound_transport(&net, 2000);
+        let outbound = a
+            .connect(&mut poller_a, &"127.0.0.1:2000".parse().unwrap())
+            .unwrap();
+        let inbound = poll(&mut poller_b, &mut b).accepted[0];
+
+        // a closes while the link is down: b isn't told, and its writes are lost
+        net.set_link(1000, 2000, Link::Down);
+        a.close(&mut poller_a, outbound);
+        assert!(poll(&mut poller_b, &mut b).ready.is_empty());
+        let mut stream = b.take_stream(inbound).unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(
+            stream.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(stream.write(b"hi").unwrap(), 2);
+        b.restore_stream(stream);
+
+        // once the link is back up, the close gets through
+        net.set_link(1000, 2000, Link::Up);
+        assert_eq!(poll(&mut poller_b, &mut b).ready, vec![inbound]);
+        let mut stream = b.take_stream(inbound).unwrap();
+        assert_eq!(stream.read(&mut buf).unwrap(), 0);
+        assert_eq!(
+            stream.write(b"hi").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
         b.restore_stream(stream);
     }
 }
