@@ -196,9 +196,9 @@ pub enum Charge {
     /// carry the charge for every callee). Three frame closes are charged by
     /// the host outside this table (ABI 9.2): the transaction entry point's,
     /// closed by its `result_set`, which cannot carry the charge because it
-    /// also closes the frames of Wasm callees that `call` pays for; `init`'s,
-    /// closed when `init` returns; and that of a Wasm callee reached from
-    /// legacy, charged to the callee's fuel.
+    /// also closes the frames of Wasm callees that `call` pays for; a
+    /// deploy's, closed when its `init`, if any, returns; and that of a Wasm
+    /// callee reached from legacy, charged to the callee's fuel.
     FrameEntries,
 }
 
