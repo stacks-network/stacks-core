@@ -113,7 +113,8 @@ pub fn insert_new_port(port: u16) -> bool {
 pub fn gen_random_bitcoind_peer_port() -> u16 {
     loop {
         let port = gen_random_port();
-        if insert_new_port(port + 1) {
+        // The next port must be in the range too, or the kernel could hand it out.
+        if RANDOM_PORT_RANGE.contains(&(port + 1)) && insert_new_port(port + 1) {
             return port;
         }
     }
