@@ -1,0 +1,1 @@
+The signer now records which Stacks block calculated the reward set it configured a reward cycle from, using its node's `/v3/stacker_set_calculation_block` endpoint, and reconfigures itself for that cycle if its node later reports a different block.
