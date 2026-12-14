@@ -784,13 +784,17 @@ impl Trie {
         let mut log_depth = 0;
         while log_depth < 32 && (1u32 << log_depth) <= cur_block_height {
             let ancestor_height = cur_block_height - (1u32 << log_depth);
-            let prev_block_header =
-                MARF::get_block_at_height(storage, ancestor_height, &cur_block_header)?
-                    .ok_or_else(|| {
-                        Error::CorruptionError(format!(
-                            "Could not obtain block hash at block height {ancestor_height}"
-                        ))
-                    })?;
+            let prev_block_header = MARF::resolve_block_at_height(
+                storage,
+                ancestor_height,
+                &cur_block_header,
+                Some(cur_block_height),
+            )?
+            .ok_or_else(|| {
+                Error::CorruptionError(format!(
+                    "Could not obtain block hash at block height {ancestor_height}"
+                ))
+            })?;
 
             // Use the per-height archival root from the side-table when the
             // ancestor falls inside the squashed range; otherwise fall back to

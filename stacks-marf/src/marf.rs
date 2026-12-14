@@ -1395,6 +1395,16 @@ impl<T: MarfTrieId> MARF<T> {
         height: u32,
         current_block_hash: &T,
     ) -> Result<Option<T>, Error> {
+        Self::resolve_block_at_height(storage, height, current_block_hash, None)
+    }
+
+    /// Reuse a height read from this same tip when walking multiple skip-list ancestors.
+    pub(crate) fn resolve_block_at_height(
+        storage: &mut TrieStorageConnection<T>,
+        height: u32,
+        current_block_hash: &T,
+        known_height: Option<u32>,
+    ) -> Result<Option<T>, Error> {
         #[cfg(test)]
         {
             // used in testing in order to short-circuit block-height lookups
@@ -1406,17 +1416,21 @@ impl<T: MarfTrieId> MARF<T> {
             }
         }
 
-        let current_block_height =
-            match MARF::get_block_height(storage, current_block_hash, current_block_hash)? {
-                Some(x) => x,
-                None => {
-                    error!(
-                        "Could not fetch block height for {}, likely not a known block",
-                        current_block_hash
-                    );
-                    return Ok(None);
+        let current_block_height = match known_height {
+            Some(height) => height,
+            None => {
+                match MARF::get_block_height(storage, current_block_hash, current_block_hash)? {
+                    Some(x) => x,
+                    None => {
+                        error!(
+                            "Could not fetch block height for {}, likely not a known block",
+                            current_block_hash
+                        );
+                        return Ok(None);
+                    }
                 }
-            };
+            }
+        };
 
         if height == current_block_height {
             return Ok(Some(current_block_hash.clone()));
