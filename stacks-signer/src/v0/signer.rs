@@ -171,6 +171,12 @@ pub struct Signer {
     /// had reached our own (`reward_cycle`). Used to reload the signer set's state machine
     /// updates on the pass in which it does (see `process_event`).
     reward_cycle_reached: bool,
+    /// The state machine update we had last published to StackerDB when this instance was
+    /// created, as far as we could tell. None if we found none.
+    pub(crate) published_update_at_start: Option<StateMachineUpdate>,
+    /// Whether we still have to check that our peers know the state this instance started in
+    /// (see `must_announce_initial_state`).
+    pub(crate) initial_state_unannounced: bool,
     /// The signer supported protocol version. used only in testing
     #[cfg(any(test, feature = "testing"))]
     pub supported_signer_protocol_version: u64,
@@ -320,6 +326,7 @@ impl SignerTrait<SignerMessage> for Signer {
                 warn!("An error occurred retrieving state machine updates from the db: {e}")
             })
             .unwrap_or_default();
+        let published_update_at_start = updates.get(&stacks_address).cloned();
 
         let global_state_evaluator = GlobalStateEvaluator::new(
             updates,
@@ -365,6 +372,8 @@ impl SignerTrait<SignerMessage> for Signer {
             latest_sortition_reward_cycle: None,
             current_reward_cycle: signer_config.reward_cycle,
             reward_cycle_reached: false,
+            published_update_at_start,
+            initial_state_unannounced: true,
             #[cfg(any(test, feature = "testing"))]
             supported_signer_protocol_version: signer_config.supported_signer_protocol_version,
             #[cfg(test)]
@@ -424,10 +433,12 @@ impl SignerTrait<SignerMessage> for Signer {
             &mut self.last_capitulate_miner_view,
         );
 
-        if prior_state != self.local_state_machine {
+        let announce_initial_state = self.must_announce_initial_state();
+        if announce_initial_state || prior_state != self.local_state_machine {
             let version = self.get_signer_protocol_version();
             self.local_state_machine
                 .send_signer_update_message(&mut self.stackerdb, version);
+            self.initial_state_unannounced = false;
             prior_state = self.local_state_machine.clone();
         }
 
@@ -478,6 +489,7 @@ impl SignerTrait<SignerMessage> for Signer {
             let version = self.get_signer_protocol_version();
             self.local_state_machine
                 .send_signer_update_message(&mut self.stackerdb, version);
+            self.initial_state_unannounced = false;
         }
     }
 
@@ -1182,6 +1194,33 @@ impl Signer {
                 warn!("{self}: Failed to send block pre-commit to stacker-db: {e:?}",);
             }
         }
+    }
+
+    /// Whether the state this instance started in still has to be published, because it is
+    /// not the one our peers last heard from us. True at most once per instance.
+    ///
+    /// We otherwise publish our state only when it changes, and a new instance takes its first
+    /// state straight from the node. If that is not the state its predecessor last published
+    /// (it was replaced or restarted after the node moved on, but before it reacted), nothing
+    /// changes until the next burn block, and until then our peers count us for a view we no
+    /// longer hold. When the whole signer set is replaced at once, as it is when the node of
+    /// each signer switches to a fork with another reward set, no proposal can be accepted in
+    /// the meantime.
+    pub(crate) fn must_announce_initial_state(&mut self) -> bool {
+        if !self.initial_state_unannounced {
+            return false;
+        }
+        let version = self.get_signer_protocol_version();
+        let Ok(initial_update) = self
+            .local_state_machine
+            .try_into_update_message_with_version(version)
+        else {
+            // Not initialized yet. Initializing is a change of state, which gets published
+            // as any other (see `process_event`).
+            return false;
+        };
+        self.initial_state_unannounced = false;
+        self.published_update_at_start.take().as_ref() != Some(&initial_update)
     }
 
     /// Reload the signer set's state machine updates from StackerDB on the pass in which our

@@ -574,7 +574,7 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
             Ok(calculation_block) => calculation_block,
             Err(e) => {
                 // The block only serves to notice a stale configuration, so not knowing it
-                // must not keep us from signing. Once the node names it, we configure again.
+                // must not keep us from signing. Once the node names it, we record it.
                 warn!("Failed to get the reward set calculation block for reward cycle {reward_cycle}: {e}. Configuring without it.");
                 None
             }
@@ -606,8 +606,17 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
     ///
     /// A node which cannot name the block right now never makes the configuration stale: we
     /// keep what we have rather than drop a working signer.
-    fn is_reward_set_superseded(&self, reward_cycle: u64) -> bool {
-        let Some(configured_block) = self.reward_set_calculation_blocks.get(&(reward_cycle % 2))
+    ///
+    /// Nor does a node which names it for the first time, as a node does once it is upgraded
+    /// to a version with the endpoint. Not knowing the block is no evidence that the reward
+    /// set changed, so we record the block as the one our configuration came from and compare
+    /// against it from then on.
+    fn is_reward_set_superseded(&mut self, reward_cycle: u64) -> bool {
+        let reward_index = reward_cycle % 2;
+        let Some(configured_block) = self
+            .reward_set_calculation_blocks
+            .get(&reward_index)
+            .cloned()
         else {
             return false;
         };
@@ -622,12 +631,21 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
                 return false;
             }
         };
-        if configured_block.as_ref() == Some(&current_block) {
+        let Some(configured_block) = configured_block else {
+            info!(
+                "The node now names the calculation block for the reward set of reward cycle {reward_cycle}. Keeping the signer of this cycle.";
+                "current_calculation_block" => %current_block,
+            );
+            self.reward_set_calculation_blocks
+                .insert(reward_index, Some(current_block));
+            return false;
+        };
+        if configured_block == current_block {
             return false;
         }
         warn!(
             "The node names a different calculation block for the reward set of reward cycle {reward_cycle} than the one we configured from. Replacing the signer of this cycle, as a restart would.";
-            "configured_calculation_block" => ?configured_block,
+            "configured_calculation_block" => %configured_block,
             "current_calculation_block" => %current_block,
         );
         true
@@ -635,7 +653,7 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug> RunLo
 
     /// Whether the signer of `reward_cycle` must be (re)configured: it either has no
     /// configuration for the cycle, or has one that the canonical fork no longer agrees with.
-    fn needs_signer_config_refresh(&self, reward_cycle: u64) -> bool {
+    fn needs_signer_config_refresh(&mut self, reward_cycle: u64) -> bool {
         !Self::is_configured_for_cycle(&self.stacks_signers, reward_cycle)
             || self.is_reward_set_superseded(reward_cycle)
     }
@@ -1711,23 +1729,30 @@ mod reward_set_refresh_tests {
     }
 
     #[test]
-    fn reconfigures_once_the_node_can_name_the_calculation_block() {
-        // We could not tell which block our reward set came from, so we cannot tell whether
-        // it is the one the node names now. Configure again to be sure.
-        let block = StacksBlockId([0xc1; 32]);
+    fn records_the_calculation_block_once_the_node_can_name_it() {
+        // A node upgraded in place starts to name the block of a reward set that has not
+        // changed. That must not replace the signer: we record the block instead.
+        let block = StacksBlockId([0xb1; 32]);
         let mut fixture = Fixture::new(None);
 
-        fixture.switch_fork(Some(block.clone()));
+        fixture.node_state.lock().unwrap().calculation_block = Some(block.clone());
 
+        assert!(!fixture.refresh_runloop());
+        assert_eq!(fixture.signer_id(), 0);
+        assert_eq!(fixture.configured_calculation_block(), Some(block.clone()));
+
+        // From then on, a different block is a different reward set
+        let other_block = StacksBlockId([0xc1; 32]);
+        fixture.switch_fork(Some(other_block.clone()));
         assert!(fixture.refresh_runloop());
         assert_eq!(fixture.signer_id(), 1);
-        assert_eq!(fixture.configured_calculation_block(), Some(block));
+        assert_eq!(fixture.configured_calculation_block(), Some(other_block));
     }
 
     #[test]
     fn configures_when_the_calculation_block_request_fails() {
         // The node answers for the reward set, but not usably for the calculation block. The
-        // signer still registers, and configures again once the node can name the block.
+        // signer still registers, and records the block once the node can name it.
         let block = StacksBlockId([0xc1; 32]);
         let mut fixture = Fixture::new_with(None, true);
         assert_eq!(fixture.signer_id(), 0);
@@ -1737,9 +1762,13 @@ mod reward_set_refresh_tests {
         assert!(!fixture.refresh_runloop());
         assert_eq!(fixture.signer_id(), 0);
 
-        fixture.switch_fork(Some(block.clone()));
-        assert!(fixture.refresh_runloop());
-        assert_eq!(fixture.signer_id(), 1);
+        {
+            let mut state = fixture.node_state.lock().unwrap();
+            state.calculation_block = Some(block.clone());
+            state.malformed_calculation_block = false;
+        }
+        assert!(!fixture.refresh_runloop());
+        assert_eq!(fixture.signer_id(), 0);
         assert_eq!(fixture.configured_calculation_block(), Some(block));
     }
 }
