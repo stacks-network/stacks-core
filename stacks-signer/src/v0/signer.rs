@@ -171,8 +171,8 @@ pub struct Signer {
     /// had reached our own (`reward_cycle`). Used to reload the signer set's state machine
     /// updates on the pass in which it does (see `process_event`).
     reward_cycle_reached: bool,
-    /// The state machine update we had last published to StackerDB when this instance was
-    /// created, as far as we could tell. None if we found none.
+    /// The state machine update that StackerDB held in our slot when this instance was
+    /// created. None if it held none, or could not be read.
     pub(crate) published_update_at_start: Option<StateMachineUpdate>,
     /// Whether we still have to check that our peers know the state this instance started in
     /// (see `must_announce_initial_state`).
@@ -311,14 +311,24 @@ impl SignerTrait<SignerMessage> for Signer {
             &StacksPublicKey::from_private(&signer_config.stacks_private_key),
         );
 
-        if let Err(e) = load_state_machine_updates(
+        // What StackerDB holds for us, not what the signer DB remembers under our address: if
+        // we were given another slot, our peers read that slot, whatever we wrote to the old
+        // one. Without a chunk there, or without an answer, assume we have published nothing,
+        // which at worst writes our state once more.
+        let published_update_at_start = match load_state_machine_updates(
             &mut stackerdb,
             &mut signer_db,
             &signer_config.signer_entries.signer_addresses,
             signer_config.reward_cycle,
         ) {
-            warn!("Error retrieving state machine updates from stacker DB: {e}");
-        }
+            Ok(updates) => updates
+                .into_iter()
+                .find_map(|(address, update)| (address == stacks_address).then_some(update)),
+            Err(e) => {
+                warn!("Error retrieving state machine updates from stacker DB: {e}");
+                None
+            }
+        };
 
         let updates = signer_db
             .get_signer_state_machine_updates(signer_config.reward_cycle)
@@ -326,7 +336,6 @@ impl SignerTrait<SignerMessage> for Signer {
                 warn!("An error occurred retrieving state machine updates from the db: {e}")
             })
             .unwrap_or_default();
-        let published_update_at_start = updates.get(&stacks_address).cloned();
 
         let global_state_evaluator = GlobalStateEvaluator::new(
             updates,
