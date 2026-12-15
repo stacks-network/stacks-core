@@ -34,8 +34,7 @@ pub use crate::vm::analysis::errors::{
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{
-    CostErrors, CostOverflowingMath, CostTracker, ExecutionCost, LimitedCostTracker,
-    analysis_typecheck_cost_v2_05, runtime_cost,
+    CostErrors, CostOverflowingMath, CostTracker, ExecutionCost, LimitedCostTracker, runtime_cost,
 };
 use crate::vm::functions::NativeFunctions;
 use crate::vm::functions::define::DefineFunctionsParsed;
@@ -136,7 +135,7 @@ impl FunctionType {
             FunctionType::Variadic(expected_type, return_type) => {
                 check_arguments_at_least(1, args)?;
                 for found_type in args.iter() {
-                    analysis_typecheck_cost_v2_05(accounting, expected_type, found_type)?;
+                    analysis_typecheck_cost(accounting, expected_type, found_type)?;
                     if !expected_type.admits_type(&StacksEpochId::Epoch2_05, found_type)? {
                         return Err(StaticCheckErrorKind::TypeError(
                             Box::new(expected_type.clone()),
@@ -154,7 +153,7 @@ impl FunctionType {
                 check_argument_count(arg_types.len(), args)?;
                 for (expected_type, found_type) in arg_types.iter().map(|x| &x.signature).zip(args)
                 {
-                    analysis_typecheck_cost_v2_05(accounting, expected_type, found_type)?;
+                    analysis_typecheck_cost(accounting, expected_type, found_type)?;
                     if !expected_type.admits_type(&StacksEpochId::Epoch2_05, found_type)? {
                         return Err(StaticCheckErrorKind::TypeError(
                             Box::new(expected_type.clone()),
@@ -169,7 +168,7 @@ impl FunctionType {
                 check_argument_count(1, args)?;
                 let found_type = &args[0];
                 for expected_type in arg_types.iter() {
-                    analysis_typecheck_cost_v2_05(accounting, expected_type, found_type)?;
+                    analysis_typecheck_cost(accounting, expected_type, found_type)?;
                     if expected_type.admits_type(&StacksEpochId::Epoch2_05, found_type)? {
                         return Ok(return_type.clone());
                     }
@@ -195,7 +194,7 @@ impl FunctionType {
                             1,
                             args.len(),
                         ))?;
-                analysis_typecheck_cost_v2_05(accounting, &TypeSignature::IntType, first)?;
+                analysis_typecheck_cost(accounting, &TypeSignature::IntType, first)?;
                 let return_type = match first {
                     TypeSignature::IntType => Ok(TypeSignature::IntType),
                     TypeSignature::UIntType => Ok(TypeSignature::UIntType),
@@ -205,7 +204,7 @@ impl FunctionType {
                     )),
                 }?;
                 for found_type in rest.iter() {
-                    analysis_typecheck_cost_v2_05(accounting, &TypeSignature::IntType, found_type)?;
+                    analysis_typecheck_cost(accounting, &TypeSignature::IntType, found_type)?;
                     if found_type != &return_type {
                         return Err(StaticCheckErrorKind::TypeError(
                             Box::new(return_type),
@@ -219,8 +218,8 @@ impl FunctionType {
             FunctionType::ArithmeticComparison => {
                 check_argument_count(2, args)?;
                 let (first, second) = (&args[0], &args[1]);
-                analysis_typecheck_cost_v2_05(accounting, &TypeSignature::IntType, first)?;
-                analysis_typecheck_cost_v2_05(accounting, &TypeSignature::IntType, second)?;
+                analysis_typecheck_cost(accounting, &TypeSignature::IntType, first)?;
+                analysis_typecheck_cost(accounting, &TypeSignature::IntType, second)?;
 
                 if first != &TypeSignature::IntType && first != &TypeSignature::UIntType {
                     return Err(StaticCheckErrorKind::UnionTypeError(
@@ -309,12 +308,38 @@ impl FunctionType {
     }
 }
 
+/// [`crate::vm::costs::analysis_typecheck_cost`] with legacy type sizes: this
+/// checker's costs are frozen.
+fn analysis_typecheck_cost<T: CostTracker>(
+    track: &mut T,
+    t1: &TypeSignature,
+    t2: &TypeSignature,
+) -> Result<(), CostErrors> {
+    crate::vm::costs::analysis_typecheck_cost(track, StacksEpochId::Epoch2_05, t1, t2)
+}
+
+impl FixedFunction {
+    /// [`Self::charged_total_type_size`] with legacy type sizes: this checker's
+    /// costs are frozen.
+    fn total_type_size(&self) -> Result<u64, StaticCheckErrorKind> {
+        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
+    }
+}
+
+impl FunctionSignature {
+    /// [`Self::charged_total_type_size`] with legacy type sizes: this checker's
+    /// costs are frozen.
+    fn total_type_size(&self) -> Result<u64, StaticCheckErrorKind> {
+        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
+    }
+}
+
 fn trait_type_size(
     trait_sig: &BTreeMap<ClarityName, FunctionSignature>,
 ) -> Result<u64, StaticCheckError> {
     let mut total_size = 0;
     for value in trait_sig.values() {
-        total_size = total_size.cost_overflow_add(value.total_type_size_v2_05()?)?;
+        total_size = total_size.cost_overflow_add(value.total_type_size()?)?;
     }
     Ok(total_size)
 }
@@ -495,7 +520,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
         }
 
         let actual_type = self.type_check(expr, context)?;
-        analysis_typecheck_cost_v2_05(self, expected_type, &actual_type)?;
+        analysis_typecheck_cost(self, expected_type, &actual_type)?;
 
         if !expected_type.admits_type(&StacksEpochId::Epoch2_05, &actual_type)? {
             let mut err: StaticCheckError = StaticCheckErrorKind::TypeError(
@@ -889,7 +914,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
                     runtime_cost(
                         ClarityCostFunction::AnalysisBindName,
                         self,
-                        f_type.total_type_size_v2_05()?,
+                        f_type.total_type_size()?,
                     )?;
                     self.contract_context
                         .add_private_function_type(f_name, FunctionType::Fixed(f_type))?;
@@ -900,7 +925,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
                     runtime_cost(
                         ClarityCostFunction::AnalysisBindName,
                         self,
-                        f_type.total_type_size_v2_05()?,
+                        f_type.total_type_size()?,
                     )?;
 
                     if f_type.returns.is_response_type() {
@@ -920,7 +945,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
                     runtime_cost(
                         ClarityCostFunction::AnalysisBindName,
                         self,
-                        f_type.total_type_size_v2_05()?,
+                        f_type.total_type_size()?,
                     )?;
                     self.contract_context
                         .add_read_only_function_type(f_name, FunctionType::Fixed(f_type))?;

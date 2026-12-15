@@ -36,7 +36,7 @@ use crate::vm::analysis::{AnalysisDatabase, check_analysis_resource_limits};
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{
     CostErrors, CostOverflowingMath, CostTracker, ExecutionCost, LimitedCostTracker,
-    analysis_typecheck_cost_for_epoch, compute_typecheck_cost, runtime_cost,
+    analysis_typecheck_cost, compute_typecheck_cost, runtime_cost,
 };
 use crate::vm::diagnostic::Diagnostic;
 use crate::vm::functions::NativeFunctions;
@@ -321,12 +321,7 @@ impl FunctionType {
             FunctionType::Variadic(expected_type, return_type) => {
                 check_arguments_at_least(1, args)?;
                 for found_type in args.iter() {
-                    analysis_typecheck_cost_for_epoch(
-                        accounting,
-                        epoch,
-                        expected_type,
-                        found_type,
-                    )?;
+                    analysis_typecheck_cost(accounting, epoch, expected_type, found_type)?;
                     if !expected_type.admits_type(&StacksEpochId::Epoch21, found_type)? {
                         return Err(StaticCheckErrorKind::TypeError(
                             Box::new(expected_type.clone()),
@@ -344,12 +339,7 @@ impl FunctionType {
                 check_argument_count(arg_types.len(), args)?;
                 for (expected_type, found_type) in arg_types.iter().map(|x| &x.signature).zip(args)
                 {
-                    analysis_typecheck_cost_for_epoch(
-                        accounting,
-                        epoch,
-                        expected_type,
-                        found_type,
-                    )?;
+                    analysis_typecheck_cost(accounting, epoch, expected_type, found_type)?;
                     if !expected_type.admits_type(&StacksEpochId::Epoch21, found_type)? {
                         return Err(StaticCheckErrorKind::TypeError(
                             Box::new(expected_type.clone()),
@@ -364,12 +354,7 @@ impl FunctionType {
                 check_argument_count(1, args)?;
                 let found_type = &args[0];
                 for expected_type in arg_types.iter() {
-                    analysis_typecheck_cost_for_epoch(
-                        accounting,
-                        epoch,
-                        expected_type,
-                        found_type,
-                    )?;
+                    analysis_typecheck_cost(accounting, epoch, expected_type, found_type)?;
                     if expected_type.admits_type(&StacksEpochId::Epoch21, found_type)? {
                         return Ok(return_type.clone());
                     }
@@ -409,12 +394,7 @@ impl FunctionType {
                             1,
                             args.len(),
                         ))?;
-                analysis_typecheck_cost_for_epoch(
-                    accounting,
-                    epoch,
-                    &TypeSignature::IntType,
-                    first,
-                )?;
+                analysis_typecheck_cost(accounting, epoch, &TypeSignature::IntType, first)?;
                 let return_type = match first {
                     TypeSignature::IntType => Ok(TypeSignature::IntType),
                     TypeSignature::UIntType => Ok(TypeSignature::UIntType),
@@ -424,7 +404,7 @@ impl FunctionType {
                     )),
                 }?;
                 for found_type in rest.iter() {
-                    analysis_typecheck_cost_for_epoch(
+                    analysis_typecheck_cost(
                         accounting,
                         epoch,
                         &TypeSignature::IntType,
@@ -443,18 +423,8 @@ impl FunctionType {
             FunctionType::ArithmeticComparison => {
                 check_argument_count(2, args)?;
                 let (first, second) = (&args[0], &args[1]);
-                analysis_typecheck_cost_for_epoch(
-                    accounting,
-                    epoch,
-                    &TypeSignature::IntType,
-                    first,
-                )?;
-                analysis_typecheck_cost_for_epoch(
-                    accounting,
-                    epoch,
-                    &TypeSignature::IntType,
-                    second,
-                )?;
+                analysis_typecheck_cost(accounting, epoch, &TypeSignature::IntType, first)?;
+                analysis_typecheck_cost(accounting, epoch, &TypeSignature::IntType, second)?;
 
                 // Note: Clarity2 expanded the comparable types to include ASCII, UTF8 and Buffer.
                 // Int and UInt have been present since Clarity1.
@@ -716,7 +686,7 @@ fn check_function_arg_signature<T: CostTracker>(
 ) -> Result<(), StaticCheckError> {
     match expected_sig {
         FunctionArgSignature::Single(expected_type) => {
-            analysis_typecheck_cost_for_epoch(cost_tracker, epoch, expected_type, actual_type)?;
+            analysis_typecheck_cost(cost_tracker, epoch, expected_type, actual_type)?;
             if !expected_type.admits_type(&StacksEpochId::Epoch21, actual_type)? {
                 return Err(StaticCheckErrorKind::TypeError(
                     Box::new(expected_type.clone()),
@@ -728,7 +698,7 @@ fn check_function_arg_signature<T: CostTracker>(
         FunctionArgSignature::Union(expected_types) => {
             let mut admitted = false;
             for expected_type in expected_types.iter() {
-                analysis_typecheck_cost_for_epoch(cost_tracker, epoch, expected_type, actual_type)?;
+                analysis_typecheck_cost(cost_tracker, epoch, expected_type, actual_type)?;
                 if expected_type.admits_type(&StacksEpochId::Epoch21, actual_type)? {
                     admitted = true;
                     break;
@@ -1787,7 +1757,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
         }
 
         let actual_type = self.type_check(expr, context)?;
-        analysis_typecheck_cost_for_epoch(self, self.epoch, expected_type, &actual_type)?;
+        analysis_typecheck_cost(self, self.epoch, expected_type, &actual_type)?;
 
         if !expected_type.admits_type(&StacksEpochId::Epoch21, &actual_type)? {
             let mut err: StaticCheckError = StaticCheckErrorKind::TypeError(
@@ -1818,7 +1788,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
             }
         };
 
-        analysis_typecheck_cost_for_epoch(self, self.epoch, expected_type, &expr_type)?;
+        analysis_typecheck_cost(self, self.epoch, expected_type, &expr_type)?;
         clarity2_inner_type_check_type(
             self.db,
             Some(&self.contract_context),

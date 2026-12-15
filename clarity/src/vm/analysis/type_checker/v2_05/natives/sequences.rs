@@ -19,11 +19,11 @@ use stacks_common::types::StacksEpochId;
 use super::{SimpleNativeFunction, TypedNativeFunction};
 use crate::vm::ClarityVersion;
 use crate::vm::analysis::type_checker::v2_05::{
-    StaticCheckError, StaticCheckErrorKind, TypeChecker, TypingContext, check_argument_count,
-    check_arguments_at_least,
+    StaticCheckError, StaticCheckErrorKind, TypeChecker, TypingContext, analysis_typecheck_cost,
+    check_argument_count, check_arguments_at_least,
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
-use crate::vm::costs::{analysis_typecheck_cost_v2_05, runtime_cost};
+use crate::vm::costs::runtime_cost;
 use crate::vm::functions::NativeFunctions;
 use crate::vm::representations::{SymbolicExpression, SymbolicExpressionType};
 use crate::vm::types::SequenceSubtype::*;
@@ -204,7 +204,7 @@ pub fn check_special_concat(
 
     runtime_cost(ClarityCostFunction::AnalysisIterableFunc, checker, 0)?;
 
-    analysis_typecheck_cost_v2_05(checker, &lhs_type, &rhs_type)?;
+    analysis_typecheck_cost(checker, &lhs_type, &rhs_type)?;
 
     let res = match (&lhs_type, &rhs_type) {
         (TypeSignature::SequenceType(lhs_seq), TypeSignature::SequenceType(rhs_seq)) => {
@@ -272,7 +272,7 @@ pub fn check_special_append(
             let rhs_type = checker.type_check(&args[1], context)?;
             let (lhs_entry_type, lhs_max_len) = lhs_list.destruct();
 
-            analysis_typecheck_cost_v2_05(checker, &lhs_entry_type, &rhs_type)?;
+            analysis_typecheck_cost(checker, &lhs_entry_type, &rhs_type)?;
 
             let list_entry_type = TypeSignature::least_supertype(
                 &StacksEpochId::Epoch2_05,

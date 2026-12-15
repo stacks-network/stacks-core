@@ -505,12 +505,6 @@ impl TypeSignatureExt for TypeSignature {
 }
 
 impl FixedFunction {
-    /// [`Self::charged_total_type_size`] with legacy type sizes, for the
-    /// 2.05 type checker.
-    pub fn total_type_size_v2_05(&self) -> Result<u64, StaticCheckErrorKind> {
-        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
-    }
-
     /// Type size of the return and argument types to charge for in `epoch`;
     /// see [`TypeSignature::charged_type_size`].
     pub fn charged_total_type_size(
@@ -527,12 +521,6 @@ impl FixedFunction {
 }
 
 impl FunctionSignature {
-    /// [`Self::charged_total_type_size`] with legacy type sizes, for the
-    /// 2.05 type checker.
-    pub fn total_type_size_v2_05(&self) -> Result<u64, StaticCheckErrorKind> {
-        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
-    }
-
     /// Type size of the return and argument types to charge for in `epoch`;
     /// see [`TypeSignature::charged_type_size`].
     pub fn charged_total_type_size(
