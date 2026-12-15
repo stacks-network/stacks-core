@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -3119,9 +3119,16 @@ impl SignerDb {
         // Sort by received_time ascending
         entries.sort_by_key(|(_, time)| *time);
 
-        // Accumulate vote weight and stop when threshold is reached
+        // Accumulate vote weight and stop when threshold is reached. Count each signer once, at
+        // its earliest time: our own update comes back to us through StackerDB like any other,
+        // so the table can also hold a row for `local_address`. That row is kept rather than
+        // filtered out, because our update can name a burn block we have not recorded locally.
+        let mut counted = HashSet::new();
         let mut vote_weight: u32 = 0;
         for (address, received_time) in entries {
+            if !counted.insert(address.clone()) {
+                continue;
+            }
             let weight = eval.address_weights.get(&address).copied().unwrap_or(0);
             vote_weight = vote_weight.saturating_add(weight);
 
@@ -6283,6 +6290,81 @@ pub mod tests {
             .get_burn_block_received_time_from_signers(&eval, &burn_block_2, &local_address)
             .unwrap()
             .is_none());
+    }
+
+    /// Our own state machine update comes back to us through StackerDB and is stored like a
+    /// peer's. Our weight must still be counted once when finding the time at which 70 % of
+    /// the weight had seen a burn block. Weights: us 30, B 30, C 40 (threshold 70).
+    #[test]
+    fn burn_block_received_time_counts_own_update_once() {
+        let db_path = tmp_db_path();
+        let mut db = SignerDb::new(db_path).expect("Failed to create signer db");
+        let reward_cycle = 1;
+        let local_address = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let address_b = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let address_c = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let update_for = |burn_block: &ConsensusHash, burn_block_height| {
+            StateMachineUpdate::new(
+                0,
+                3,
+                StateMachineUpdateContent::V0 {
+                    burn_block: burn_block.clone(),
+                    burn_block_height,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .unwrap()
+        };
+
+        let mut address_weights = HashMap::new();
+        address_weights.insert(local_address.clone(), 30);
+        address_weights.insert(address_b.clone(), 30);
+        address_weights.insert(address_c.clone(), 40);
+        let eval = GlobalStateEvaluator::new(HashMap::new(), address_weights);
+
+        // We record the burn block at t=100 and our own update comes back at t=105.
+        let burn_block_1 = ConsensusHash([0x55; 20]);
+        let update_1 = update_for(&burn_block_1, 100);
+        db.insert_burn_block(
+            &BurnchainHeaderHash([10; 32]),
+            &burn_block_1,
+            100,
+            &at(100),
+            &BurnchainHeaderHash([11; 32]),
+        )
+        .unwrap();
+        db.insert_state_machine_update(reward_cycle, &local_address, &update_1, &at(105))
+            .unwrap();
+        // B's update at t=200: 60 of 100 have seen the burn block.
+        db.insert_state_machine_update(reward_cycle, &address_b, &update_1, &at(200))
+            .unwrap();
+        assert!(db
+            .get_burn_block_received_time_from_signers(&eval, &burn_block_1, &local_address)
+            .unwrap()
+            .is_none());
+        // C's update at t=300: 70 was first reached then.
+        db.insert_state_machine_update(reward_cycle, &address_c, &update_1, &at(300))
+            .unwrap();
+        assert_eq!(
+            db.get_burn_block_received_time_from_signers(&eval, &burn_block_1, &local_address)
+                .unwrap(),
+            Some(300)
+        );
+
+        // Our update can name a burn block we have not recorded locally (our view comes from the
+        // node). Then our weight still counts once, from our own update.
+        let burn_block_2 = ConsensusHash([0x66; 20]);
+        let update_2 = update_for(&burn_block_2, 101);
+        db.insert_state_machine_update(reward_cycle, &local_address, &update_2, &at(400))
+            .unwrap();
+        db.insert_state_machine_update(reward_cycle, &address_c, &update_2, &at(500))
+            .unwrap();
+        assert_eq!(
+            db.get_burn_block_received_time_from_signers(&eval, &burn_block_2, &local_address)
+                .unwrap(),
+            Some(500)
+        );
     }
 
     #[test]
