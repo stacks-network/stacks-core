@@ -2088,7 +2088,7 @@ fn test_sortition_divergence_pre_21() {
     let mut channels = vec![];
     let mut miner_status = vec![];
 
-    for i in 0..num_miners {
+    for _ in 0..num_miners {
         let seed = StacksPrivateKey::random().to_bytes();
         let (mut conf, _) = neon_integration_test_conf_with_seed(seed);
 
@@ -2114,12 +2114,6 @@ fn test_sortition_divergence_pre_21() {
         conf.node.fault_injection_hide_blocks = true;
 
         conf.connection_options.inv_sync_interval = 6;
-
-        let rpc_port = 41113 + 10 * i;
-        let p2p_port = 41113 + 10 * i + 1;
-        conf.node.rpc_bind = format!("127.0.0.1:{rpc_port}");
-        conf.node.data_url = format!("http://127.0.0.1:{rpc_port}");
-        conf.node.p2p_bind = format!("127.0.0.1:{p2p_port}");
 
         confs.push(conf);
     }
