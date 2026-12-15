@@ -21,7 +21,9 @@ use stacks::chainstate::stacks::TransactionPayload;
 use stacks::net::api::postblock_proposal::ValidateRejectCode;
 use stacks::types::chainstate::StacksPublicKey;
 use stacks::util::hash::{MerkleTree, Sha512Trunc256Sum};
-use stacks_signer::v0::tests::{TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS};
+use stacks_signer::v0::tests::{
+    TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
+};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -110,7 +112,8 @@ fn signer_reevaluates_proposal_with_missing_burn_view() {
     );
     // Keep the original proposal ignored: a signer may read it late, and the miner re-sends
     // it on timeout.
-    TEST_IGNORE_BLOCK_PROPOSALS.set(vec![block_proposal.block.header.signer_signature_hash()]);
+    TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH
+        .set(vec![block_proposal.block.header.signer_signature_hash()]);
     TEST_IGNORE_ALL_BLOCK_PROPOSALS.set(vec![]);
 
     info!(
