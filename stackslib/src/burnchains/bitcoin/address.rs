@@ -591,20 +591,6 @@ impl BitcoinAddress {
         }
         None
     }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn from_legacy(mainnet: bool, scriptpubkey_hex: &str) -> BitcoinAddress {
-        let network_id = if mainnet {
-            BitcoinNetworkType::Mainnet
-        } else {
-            BitcoinNetworkType::Testnet
-        };
-        let scriptpubkey = hex_bytes(scriptpubkey_hex).unwrap();
-        let addr = BitcoinAddress::from_scriptpubkey(network_id, &scriptpubkey)
-            .unwrap()
-            .expect_legacy();
-        BitcoinAddress::Legacy(addr)
-    }
 }
 
 impl Address for LegacyBitcoinAddress {
