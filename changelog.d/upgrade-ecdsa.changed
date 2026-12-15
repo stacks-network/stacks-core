@@ -1,0 +1,1 @@
+Updated `ecdsa` from 0.17.0 to 0.17.1 to address RUSTSEC-2026-0675.
