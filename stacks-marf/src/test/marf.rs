@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use stacks_common::types::chainstate::{BlockHeaderHash, StacksBlockId, TrieHash};
 use stacks_common::util::hash::to_hex;
 
+use crate::blob_layout::READER_PREFIX_LEN;
 use crate::marf::{
     MARFOpenOpts, MarfConnection, BLOCK_HASH_TO_HEIGHT_MAPPING_KEY,
     BLOCK_HEIGHT_TO_HASH_MAPPING_KEY, MARF, OWN_BLOCK_HEIGHT_KEY,
@@ -30,7 +31,7 @@ use crate::storage::{TrieFileStorage, TrieHashCalculationMode, TrieStorageConnec
 use crate::test::{
     make_node4_path, make_node_path, merkle_test_marf, merkle_test_marf_key_value, opts,
 };
-use crate::{ClarityMarfTrieId, Error, MARFValue, TrieLeaf};
+use crate::{trie_sql, ClarityMarfTrieId, Error, MARFValue, TrieLeaf};
 
 #[test]
 fn marf_insert_different_leaf_same_block_100() {
@@ -1839,6 +1840,38 @@ fn marf_insert_flush_to_different_block() {
     }
 }
 
+/// Transaction rollback releases the extension even when explicit lock deletion fails.
+#[test]
+fn test_marf_drop_current_without_cleanup_queries() {
+    let mut marf = MARF::from_path(":memory:", opts::OPTS_IMM.clone()).unwrap();
+    let placeholder = BlockHeaderHash([1; 32]);
+    let mut tx = marf.begin_tx().unwrap();
+    tx.begin(&BlockHeaderHash::sentinel(), &placeholder)
+        .unwrap();
+    tx.insert_batch(&["key".into()], vec![MARFValue::from_value("discarded")])
+        .unwrap();
+    tx.sqlite_tx()
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_lock_delete BEFORE DELETE ON block_extension_locks
+         BEGIN SELECT RAISE(ABORT, 'lock deletion rejected'); END;",
+        )
+        .unwrap();
+    assert_matches!(
+        trie_sql::drop_lock(tx.sqlite_tx(), &placeholder),
+        Err(Error::SQLError(_))
+    );
+    tx.drop_current();
+    assert_matches!(
+        trie_sql::get_block_identifier(marf.sqlite_conn(), &placeholder),
+        Err(Error::NotFoundError)
+    );
+    let mut retry = marf.begin_tx().unwrap();
+    retry
+        .begin(&BlockHeaderHash::sentinel(), &placeholder)
+        .unwrap();
+    retry.drop_current();
+}
+
 #[test]
 fn test_marf_read_only() {
     let marf_opts = MARFOpenOpts::default();
@@ -1864,8 +1897,7 @@ fn test_marf_read_only() {
     // functions that require a transaction _cannot_ be called on a readonly marf, because
     //   both the storage function for initiating a tx _and_ sqlite will have errored before
     //   you could call the function.
-    // `MarfTransaction` has no `Debug`, so `assert_matches!` can't be used here.
-    assert!(matches!(ro_marf.begin_tx(), Err(Error::ReadOnlyError)));
+    assert_matches!(ro_marf.begin_tx().err(), Some(Error::ReadOnlyError));
     assert_matches!(
         ro_marf.insert("foo", value.clone()),
         Err(Error::ReadOnlyError)
@@ -1879,10 +1911,6 @@ fn test_marf_read_only() {
         Err(Error::ReadOnlyError)
     );
     assert_matches!(ro_marf.commit(), Err(Error::ReadOnlyError));
-    assert_matches!(
-        ro_marf.commit_mined(&BlockHeaderHash([0x22; 32])),
-        Err(Error::ReadOnlyError)
-    );
     assert_matches!(
         ro_marf.commit_to(&BlockHeaderHash([0x33; 32])),
         Err(Error::ReadOnlyError)
@@ -1993,7 +2021,18 @@ fn test_marf_unconfirmed() {
 
     let unconfirmed_tip = marf.begin_unconfirmed(&block_header).unwrap();
     marf.insert_raw(triepath_1, value_1).unwrap();
-    marf.commit().unwrap();
+    let mut tx = marf.begin_tx().unwrap();
+    // Rejected serialized-trie operations leave the unconfirmed extension usable.
+    assert_matches!(tx.serialize_and_discard(), Err(Error::UnconfirmedError));
+    assert_matches!(
+        tx.promote_from(
+            &StacksBlockId([0x44; 32]),
+            READER_PREFIX_LEN as u64,
+            |_, _| panic!("unconfirmed promotion must not copy")
+        ),
+        Err(Error::UnconfirmedError)
+    );
+    tx.commit().unwrap();
 
     // read succeeds
     let read_value_1 = MARF::get_path(
@@ -2003,6 +2042,7 @@ fn test_marf_unconfirmed() {
     )
     .unwrap()
     .unwrap();
+    assert_eq!(read_value_1.data, MARFValue([1; 40]));
     test_debug!("read_value_1 from {unconfirmed_tip:?} is {read_value_1:?}");
 
     marf.begin_unconfirmed(&block_header).unwrap();
@@ -2038,7 +2078,7 @@ fn test_marf_unconfirmed() {
         &triepath_1,
     )
     .unwrap_err();
-    assert_matches!(e, Error::NotFoundError, "whoops: {e:?}");
+    assert_matches!(e, Error::NotFoundError);
 
     // value 2 is dropped
     let e = MARF::get_path(

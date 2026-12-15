@@ -797,7 +797,7 @@ impl NakamotoBlockProposal {
         // version in its computation.
         block.header.version = self.block.header.version;
         let size = builder.get_bytes_so_far();
-        let cost = builder.tenure_finish(tenure_tx)?;
+        let cost = builder.tenure_finish(tenure_tx);
 
         // Clone signatures from block proposal
         // These have already been validated by `validate_nakamoto_block_burnchain()``
@@ -878,11 +878,11 @@ impl RPCBlockProposalRequestHandler {
 
 /// Decode the HTTP request
 impl HttpRequest for RPCBlockProposalRequestHandler {
-    fn verb(&self) -> &'static str {
+    fn verb() -> &'static str {
         "POST"
     }
 
-    fn path_regex(&self) -> Regex {
+    fn path_regex() -> Regex {
         Regex::new(r#"^/v3/block_proposal$"#).unwrap()
     }
 

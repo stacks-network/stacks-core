@@ -26,6 +26,9 @@ use stacks_common::util::sleep_ms;
 
 use crate::net::Error as net_error;
 
+/// While `accept()` keeps failing on a server, how often to warn about it again
+const ACCEPT_ERROR_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct NetworkPollState {
     pub new: HashMap<usize, mio_net::TcpStream>,
@@ -57,6 +60,13 @@ pub struct NetworkState {
     servers: Vec<NetworkServerState>,
     count: usize,
     event_map: HashMap<usize, usize>, // map socket events to their registered server socket (including server sockets)
+    /// readiness sources that aren't sockets, by event ID (see `register_waker()`)
+    wakers: HashMap<usize, mio::Registration>,
+    /// event IDs reserved with `reserve_event_id()`
+    reserved: HashSet<usize>,
+    /// server event IDs whose last `accept()` failed with connections possibly still queued,
+    /// and when that failure was last logged as a warning (see `poll()`)
+    accept_retry: HashMap<usize, time::Instant>,
 }
 
 impl NetworkState {
@@ -75,6 +85,9 @@ impl NetworkState {
             servers: vec![],
             count: 1,
             event_map: HashMap::new(),
+            wakers: HashMap::new(),
+            reserved: HashSet::new(),
+            accept_retry: HashMap::new(),
         })
     }
 
@@ -91,6 +104,12 @@ impl NetworkState {
                 net_error::BindError
             })
         } else {
+            // Tests may bind a port that a previous listener is still releasing, so retry for a
+            // while instead of failing at once.  Give up eventually: if something else holds the
+            // port for good, the test should fail with this error rather than hang.
+            const MAX_BACKOFF_MS: u64 = 5_000;
+            const MAX_WAIT: Duration = Duration::from_secs(60);
+            let start = time::Instant::now();
             let mut backoff = 1000;
             let mut rng = rand::thread_rng();
             let mut count = 1000;
@@ -101,13 +120,17 @@ impl NetworkState {
                     }
                     Err(e) => match e.kind() {
                         io::ErrorKind::AddrInUse => {
-                            debug!(
-                                "Waiting {} millis and trying to bind {:?} again",
-                                backoff, addr
-                            );
+                            if start.elapsed() >= MAX_WAIT {
+                                error!(
+                                    "Failed to bind {addr:?}: still in use after {}s",
+                                    MAX_WAIT.as_secs()
+                                );
+                                return Err(net_error::BindError);
+                            }
+                            warn!("{addr:?} is in use; waiting {backoff} millis to bind it again");
                             sleep_ms(backoff);
-                            backoff = count + (rng.next_u64() % count);
-                            count += count;
+                            backoff = (count + (rng.next_u64() % count)).min(MAX_BACKOFF_MS);
+                            count = (count + count).min(MAX_BACKOFF_MS);
                             continue;
                         }
                         _ => {
@@ -173,10 +196,10 @@ impl NetworkState {
     ) -> Result<usize, net_error> {
         let hint_event_id = hint_event_id % (self.event_capacity + self.servers.len());
         if let Some(x) = self.event_map.get(&server_event_id) {
-            if x != &0 {
+            if !self.is_server_event_id(server_event_id) {
                 // not a server event
                 error!(
-                    "Server event ID {} not mapped to a server token, but to {}",
+                    "Event ID {} is not a server event ID (mapped to {})",
                     &server_event_id, x
                 );
                 return Err(net_error::RegisterError);
@@ -257,6 +280,61 @@ impl NetworkState {
         Ok(())
     }
 
+    /// Register a readiness source that isn't a socket, for something that does its I/O
+    /// elsewhere (e.g. on its own thread).  Setting the returned `SetReadiness` to readable wakes
+    /// up `poll()`; reset it to empty before checking for work, so the next change wakes it up
+    /// again.
+    /// Returns the waker's event ID, which also keys its (always empty) state in `poll()`'s
+    /// results, and can be passed to `reserve_event_id()`.
+    pub fn register_waker(&mut self) -> Result<(usize, mio::SetReadiness), net_error> {
+        let event_id = self.next_event_id()?;
+        let (registration, set_readiness) = mio::Registration::new2();
+        self.poll
+            .register(
+                &registration,
+                mio::Token(event_id),
+                Ready::readable(),
+                PollOpt::edge(),
+            )
+            .map_err(|e| {
+                error!("Failed to register waker on event ID {event_id}: {e:?}");
+                net_error::RegisterError
+            })?;
+
+        // wakers are mapped to themselves
+        self.event_map.insert(event_id, event_id);
+        self.wakers.insert(event_id, registration);
+        Ok((event_id, set_readiness))
+    }
+
+    /// Reserve an event ID for a connection that isn't a socket registered with this poller,
+    /// so it can't be handed out to anything else.  `owner_event_id` is the waker that reports
+    /// the connection's readiness.  Release it with `release_event_id()`.
+    pub fn reserve_event_id(&mut self, owner_event_id: usize) -> Result<usize, net_error> {
+        assert!(
+            self.wakers.contains_key(&owner_event_id),
+            "BUG: not a waker event ID: {owner_event_id}"
+        );
+        let event_id = self.next_event_id()?;
+        self.event_map.insert(event_id, owner_event_id);
+        self.reserved.insert(event_id);
+        Ok(event_id)
+    }
+
+    /// Release an event ID reserved with `reserve_event_id()`.  Any other event ID is left alone.
+    pub fn release_event_id(&mut self, event_id: usize) {
+        if self.reserved.remove(&event_id) {
+            self.event_map.remove(&event_id);
+        }
+    }
+
+    /// Is this the event ID of one of our server sockets?
+    fn is_server_event_id(&self, event_id: usize) -> bool {
+        self.servers
+            .iter()
+            .any(|server| usize::from(server.server_event) == event_id)
+    }
+
     fn make_next_event_id(&self, cur_count: usize, in_use: &HashSet<usize>) -> Option<usize> {
         let mut ret = cur_count;
 
@@ -307,14 +385,6 @@ impl NetworkState {
         })?;
 
         // set some helpful defaults
-        // Don't go crazy on TIME_WAIT states; have them all die after 5 seconds
-        stream
-            .set_linger(Some(time::Duration::from_millis(5000)))
-            .map_err(|e| {
-                warn!("Failed to set SO_LINGER: {:?}", &e);
-                net_error::ConnectionError
-            })?;
-
         // Disable Nagle algorithm
         stream.set_nodelay(true).map_err(|_e| {
             warn!("Failed to set TCP_NODELAY: {:?}", &_e);
@@ -363,7 +433,9 @@ impl NetworkState {
     }
 
     /// Poll all server sockets.
-    /// Returns a map between network server handles (returned by bind()) and their new polling state
+    /// Returns a map between network server handles (returned by bind()) and their new polling state.
+    /// Failing to accept a connection does not fail the poll: the server is tried again on the
+    /// next call.
     pub fn poll(&mut self, timeout: u64) -> Result<HashMap<usize, NetworkPollState>, net_error> {
         self.events.clear();
         self.poll
@@ -379,11 +451,31 @@ impl NetworkState {
             let server_event_id = usize::from(server.server_event);
             poll_states.insert(server_event_id, NetworkPollState::new());
         }
+        for waker_event_id in self.wakers.keys() {
+            poll_states.insert(*waker_event_id, NetworkPollState::new());
+        }
 
         let mut new_events = HashSet::new();
 
-        for event in &self.events {
-            let token = event.token();
+        // Server sockets are edge-triggered, so a server whose last `accept()` failed gets no new
+        // event for the connections still queued on it.  Accept on it again now, as if it had an
+        // event (unless it has one).  Don't re-arm it or poll with a zero timeout instead: while
+        // the error lasts, that would spin this thread.
+        let accept_retry = std::mem::take(&mut self.accept_retry);
+        let retry_tokens: Vec<_> = accept_retry
+            .keys()
+            .map(|event_id| mio::Token(*event_id))
+            .filter(|token| !self.events.iter().any(|event| event.token() == *token))
+            .collect();
+
+        for token in retry_tokens
+            .into_iter()
+            .chain(self.events.iter().map(|event| event.token()))
+        {
+            if self.wakers.contains_key(&usize::from(token)) {
+                // the waker's owner checks for its own work
+                continue;
+            }
             let mut is_server_event = false;
 
             for server in self.servers.iter() {
@@ -405,9 +497,35 @@ impl NetworkState {
                                 ErrorKind::WouldBlock => {
                                     break;
                                 }
+                                // The connection died while it was queued; the ones behind it are
+                                // unaffected.
+                                ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset => {
+                                    debug!("Failed to accept a connection";
+                                           "server" => ?server.server_socket, "err" => %e);
+                                    continue;
+                                }
+                                // Anything else (e.g. a resource limit) would likely fail the
+                                // next accept too.  Keep what this poll found, and try again on
+                                // the next one.  It can last a while, so warn when it starts and
+                                // then once per `ACCEPT_ERROR_WARN_INTERVAL`.
                                 _ => {
-                                    error!("Network error: {}", e);
-                                    return Err(net_error::AcceptError);
+                                    let event_id = usize::from(token);
+                                    let now = time::Instant::now();
+                                    let last_warned =
+                                        accept_retry.get(&event_id).copied().filter(|warned| {
+                                            now.saturating_duration_since(*warned)
+                                                < ACCEPT_ERROR_WARN_INTERVAL
+                                        });
+                                    if last_warned.is_some() {
+                                        debug!("Still failing to accept connections";
+                                               "server" => ?server.server_socket, "err" => %e);
+                                    } else {
+                                        warn!("Failed to accept connections, will retry";
+                                              "server" => ?server.server_socket, "err" => %e);
+                                    }
+                                    self.accept_retry
+                                        .insert(event_id, last_warned.unwrap_or(now));
+                                    break;
                                 }
                             },
                         };
@@ -618,5 +736,305 @@ mod test {
         for _ in 0..20 {
             assert!(ns.make_next_event_id(count, &in_use).is_none());
         }
+    }
+
+    /// Whether the last `poll()` saw an event for `event_id`
+    fn polled_event(ns: &NetworkState, event_id: usize) -> bool {
+        ns.events
+            .iter()
+            .any(|event| usize::from(event.token()) == event_id)
+    }
+
+    #[test]
+    fn test_waker() {
+        let mut ns = NetworkState::new(100).unwrap();
+        let (waker_event_id, readiness) = ns.register_waker().unwrap();
+        assert_eq!(ns.num_events(), 1);
+
+        // nothing to do: the waker's state is there, but empty
+        let poll_states = ns.poll(0).unwrap();
+        assert!(!polled_event(&ns, waker_event_id));
+        assert!(poll_states.get(&waker_event_id).unwrap().ready.is_empty());
+
+        // it can be woken up from another thread
+        let readiness = std::thread::spawn(move || {
+            readiness.set_readiness(Ready::readable()).unwrap();
+            readiness
+        })
+        .join()
+        .unwrap();
+        let poll_states = ns.poll(0).unwrap();
+        assert!(polled_event(&ns, waker_event_id));
+
+        // the event wakes up `poll()`, but isn't reported as socket readiness
+        let state = poll_states.get(&waker_event_id).unwrap();
+        assert!(state.ready.is_empty());
+        assert!(state.new.is_empty());
+
+        // once reset, it doesn't fire again until it's woken up again
+        readiness.set_readiness(Ready::empty()).unwrap();
+        ns.poll(0).unwrap();
+        assert!(!polled_event(&ns, waker_event_id));
+
+        readiness.set_readiness(Ready::readable()).unwrap();
+        ns.poll(0).unwrap();
+        assert!(polled_event(&ns, waker_event_id));
+    }
+
+    #[test]
+    fn test_reserve_release_event_id() {
+        let mut ns = NetworkState::new(100).unwrap();
+        let (waker_event_id, _readiness) = ns.register_waker().unwrap();
+
+        let mut reserved = HashSet::new();
+        for _ in 0..10 {
+            let event_id = ns.reserve_event_id(waker_event_id).unwrap();
+            assert_ne!(event_id, waker_event_id);
+            assert!(reserved.insert(event_id));
+        }
+        assert_eq!(ns.num_events(), 11);
+
+        // reserved IDs aren't handed out again
+        let next = ns.next_event_id().unwrap();
+        assert!(!reserved.contains(&next));
+        assert_ne!(next, waker_event_id);
+
+        for event_id in reserved {
+            ns.release_event_id(event_id);
+        }
+        assert_eq!(ns.num_events(), 1);
+
+        // the waker itself can't be released this way
+        ns.release_event_id(waker_event_id);
+        assert_eq!(ns.num_events(), 1);
+    }
+
+    #[test]
+    fn test_release_event_id_with_waker_on_event_id_0() {
+        // with a capacity of 2, the second waker wraps around to event ID 0
+        let mut ns = NetworkState::new(2).unwrap();
+        let (waker_1, _readiness_1) = ns.register_waker().unwrap();
+        let (waker_0, _readiness_0) = ns.register_waker().unwrap();
+        assert_eq!((waker_1, waker_0), (1, 0));
+
+        // neither waker can be released
+        ns.release_event_id(waker_1);
+        ns.release_event_id(waker_0);
+        assert_eq!(ns.num_events(), 2);
+        assert!(ns.next_event_id().is_err());
+    }
+
+    #[test]
+    fn test_register_on_waker_event_id() {
+        let mut ns = NetworkState::new(100).unwrap();
+        let (server_event_id, server_addr) = ns
+            .bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap())
+            .unwrap();
+        let (waker_event_id, _readiness) = ns.register_waker().unwrap();
+        let reserved_event_id = ns.reserve_event_id(waker_event_id).unwrap();
+
+        // sockets can only be registered on a server
+        let sock = mio_net::TcpStream::connect(&server_addr).unwrap();
+        assert!(ns.register(waker_event_id, 10, &sock).is_err());
+        assert!(ns.register(reserved_event_id, 10, &sock).is_err());
+        assert!(ns.register(server_event_id, 10, &sock).is_ok());
+    }
+
+    /// `setrlimit()` applies to the whole process, and `cargo test` runs tests on parallel
+    /// threads, so lowering `RLIMIT_NOFILE` in a test would make other tests fail to open files.
+    /// Instead, the test re-runs this test binary with only itself, in a child process, which
+    /// works the same under `cargo nextest`.  Returns true in the child, which runs the test.
+    #[cfg(unix)]
+    fn in_child_process(test_name: &str) -> bool {
+        const CHILD_ENV: &str = "STACKS_TEST_POLL_CHILD_PROCESS";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            return true;
+        }
+        let (_crate_name, module) = module_path!().split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{module}::{test_name}"),
+                "--exact",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // also fails if the test name matched nothing
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{test_name} failed in the child process:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    /// A server with `QUEUED` connections waiting to be accepted, one registered connection with
+    /// data to read, and an open file limit that leaves no descriptor for `accept()`.
+    #[cfg(unix)]
+    struct AcceptBacklog {
+        ns: NetworkState,
+        server_event_id: usize,
+        ready_event_id: usize,
+        nofile_limits: (u64, u64),
+        _sockets: (mio_net::TcpStream, Vec<std::net::TcpStream>),
+    }
+
+    #[cfg(unix)]
+    impl AcceptBacklog {
+        const QUEUED: usize = 3;
+
+        fn new() -> Self {
+            use std::io::Write;
+            use std::os::fd::AsRawFd;
+
+            let mut ns = NetworkState::new(100).unwrap();
+            let (server_event_id, server_addr) = ns
+                .bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap())
+                .unwrap();
+
+            let mut client = std::net::TcpStream::connect(server_addr).unwrap();
+            let (event_id, sock) = (0..50)
+                .find_map(|_| {
+                    let mut poll_states = ns.poll(100).unwrap();
+                    let state = poll_states.remove(&server_event_id).unwrap();
+                    state.new.into_iter().next()
+                })
+                .expect("server never accepted the connection");
+            let ready_event_id = ns.register(server_event_id, event_id, &sock).unwrap();
+            // take the registration's own readiness events
+            ns.poll(100).unwrap();
+
+            let mut clients: Vec<_> = (0..Self::QUEUED)
+                .map(|_| std::net::TcpStream::connect(server_addr).unwrap())
+                .collect();
+            client.write_all(b"hello").unwrap();
+            clients.push(client);
+
+            // the lowest free descriptor is the next one `accept()` would get
+            let nofile_limits = rlimit::getrlimit(rlimit::Resource::NOFILE).unwrap();
+            let next_fd = std::fs::File::open("/dev/null").unwrap().as_raw_fd();
+            rlimit::setrlimit(
+                rlimit::Resource::NOFILE,
+                u64::try_from(next_fd).unwrap(),
+                nofile_limits.1,
+            )
+            .unwrap();
+
+            AcceptBacklog {
+                ns,
+                server_event_id,
+                ready_event_id,
+                nofile_limits,
+                _sockets: (sock, clients),
+            }
+        }
+
+        fn restore_nofile_limit(&self) {
+            let (soft, hard) = self.nofile_limits;
+            rlimit::setrlimit(rlimit::Resource::NOFILE, soft, hard).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_accept_error_keeps_poll_state() {
+        if !in_child_process("test_accept_error_keeps_poll_state") {
+            return;
+        }
+        let mut backlog = AcceptBacklog::new();
+        let res = backlog.ns.poll(1000);
+        backlog.restore_nofile_limit();
+
+        // the failed accept doesn't fail the poll, and the other socket is still reported
+        let poll_states = res.unwrap();
+        let state = poll_states.get(&backlog.server_event_id).unwrap();
+        assert!(state.new.is_empty());
+        assert_eq!(state.ready, vec![backlog.ready_event_id]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_accept_error_retried_without_event() {
+        if !in_child_process("test_accept_error_retried_without_event") {
+            return;
+        }
+        let mut backlog = AcceptBacklog::new();
+        let _ = backlog.ns.poll(1000);
+        backlog.restore_nofile_limit();
+
+        // no new connection arrives, so the server gets no new event, but the queued connections
+        // are accepted anyway.  Linux leaves the connection whose `accept()` failed queued, but
+        // macOS drops it, so expect at least the ones behind it.
+        let poll_states = backlog.ns.poll(100).unwrap();
+        let state = poll_states.get(&backlog.server_event_id).unwrap();
+        assert!(state.new.len() >= AcceptBacklog::QUEUED - 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_accept_error_warns_again_after_interval() {
+        if !in_child_process("test_accept_error_warns_again_after_interval") {
+            return;
+        }
+        // each poll fails one accept, which macOS drops, so make no more than `QUEUED` of them
+        let mut backlog = AcceptBacklog::new();
+        let start = time::Instant::now();
+        let first = backlog.ns.poll(1000);
+        let first_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+
+        // as if the last warning were an interval ago
+        let backdated = start.checked_sub(ACCEPT_ERROR_WARN_INTERVAL).unwrap();
+        backlog
+            .ns
+            .accept_retry
+            .insert(backlog.server_event_id, backdated);
+        let second = backlog.ns.poll(10);
+        let second_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+
+        let third = backlog.ns.poll(10);
+        let third_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+        backlog.restore_nofile_limit();
+
+        assert!(first.is_ok() && second.is_ok() && third.is_ok());
+        // warns when the failure starts, again once the interval has passed, and not in between
+        assert!(first_warned.unwrap() >= start);
+        assert!(second_warned.unwrap() >= start);
+        assert_eq!(third_warned, second_warned);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_accept_error_retry_does_not_spin() {
+        if !in_child_process("test_accept_error_retry_does_not_spin") {
+            return;
+        }
+        let mut backlog = AcceptBacklog::new();
+        let first = backlog.ns.poll(1000);
+        let start = time::Instant::now();
+        let second = backlog.ns.poll(500);
+        let elapsed = start.elapsed();
+        backlog.restore_nofile_limit();
+
+        // while accepting still fails, retrying doesn't make `poll()` return early
+        assert!(first.is_ok() && second.is_ok());
+        assert!(
+            elapsed >= Duration::from_millis(400),
+            "poll(500) returned after {elapsed:?}"
+        );
     }
 }

@@ -32,7 +32,7 @@ use stacks::types::chainstate::{StacksAddress, StacksPrivateKey};
 use stacks::util::secp256k1::Secp256k1PublicKey;
 use stacks_signer::config::{GlobalConfig as SignerConfig, Network};
 
-use super::MultipleMinerTest;
+use super::{MultipleMinerTest, SbtcRegistryStub};
 use crate::run_loop::boot_nakamoto::BootRunLoop;
 use crate::tests::nakamoto_integrations::wait_for;
 use crate::tests::neon_integrations::{
@@ -40,7 +40,7 @@ use crate::tests::neon_integrations::{
     test_observer,
 };
 use crate::tests::signer::wait_for_node_commit;
-use crate::tests::{gen_random_port, to_addr};
+use crate::tests::{gen_random_bitcoind_peer_port, gen_random_port, to_addr};
 
 /// Apply the shipped development schedule and PoX defaults to an isolated OP_TRUE signet.
 fn configure_signet(config: &mut Config, rpc_port: u16, peer_port: u16) {
@@ -126,7 +126,7 @@ fn send_and_confirm_transfer(miners: &mut MultipleMinerTest, timeout_secs: u64) 
 fn signet_signed_transfer_smoke() {
     assert_eq!(env::var("BITCOIND_TEST").as_deref(), Ok("1"));
     let rpc_port = gen_random_port();
-    let peer_port = gen_random_port();
+    let peer_port = gen_random_bitcoind_peer_port();
     let mut miners = MultipleMinerTest::new_with_signer_dist(
         5,
         2,
@@ -195,7 +195,7 @@ fn signet_signed_transfer_smoke() {
 fn signet_pox5_epoch40_stability_and_restart() {
     assert_eq!(env::var("BITCOIND_TEST").as_deref(), Ok("1"));
     let rpc_port = gen_random_port();
-    let peer_port = gen_random_port();
+    let peer_port = gen_random_bitcoind_peer_port();
     let publisher = StacksPrivateKey::from_seed(b"signet-pox5-qualification-publisher");
     let publisher_addr = to_addr(&publisher);
     let token_name = "sbtc-token-stub";
@@ -236,6 +236,7 @@ fn signet_pox5_epoch40_stability_and_restart() {
         token_name,
         registry_name,
         &aggregate_key,
+        SbtcRegistryStub::DevenvSignerSet,
         100_000_000_000,
         12,
     );

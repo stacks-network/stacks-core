@@ -683,6 +683,17 @@ impl TransactionResult {
                 );
                 return (true, Error::ExecutionResourceBudgetExceeded(s));
             }
+            Error::TransactionReceiptTooBig => {
+                // The transaction's receipt is too large to fit into any block the miner would
+                // build, so re-executing it on every block attempt would only waste time and
+                // (without a cost reset) budget. Drop and blacklist it.
+                info!("Problematic transaction caused TransactionReceiptTooBig";
+                      "txid" => %tx.txid(),
+                      "origin" => %tx.get_origin().get_address(false),
+                      "payload" => ?tx.payload,
+                );
+                return (true, Error::TransactionReceiptTooBig);
+            }
             Error::AnalysisResourceBudgetExceeded(s) => {
                 // The transaction's contract analysis took too long or used too much memory. Consider it problematic
                 // so the contract-publish is dropped and blacklisted instead of being re-mined.
@@ -2032,29 +2043,10 @@ impl StacksBlockBuilder {
     }
 
     /// Finish up mining an epoch's transactions
-    pub fn epoch_finish(self, tx: ClarityTx) -> Result<ExecutionCost, Error> {
-        let new_consensus_hash = MINER_BLOCK_CONSENSUS_HASH.clone();
-        let new_block_hash = MINER_BLOCK_HEADER_HASH.clone();
-
-        let index_block_hash =
-            StacksBlockHeader::make_index_block_hash(&new_consensus_hash, &new_block_hash);
-
-        // clear out the block trie we just created, so the block validator logic doesn't step all
-        // over it.
-        //        let moved_name = format!("{}.mined", index_block_hash);
-
-        // write out the trie...
-        let consumed = tx.commit_mined_block(&index_block_hash)?;
-
-        test_debug!(
-            "\n\nMiner {}: Finished mining child of {}/{}. Trie is in mined_blocks table.\n",
-            self.miner_id,
-            self.chain_tip.consensus_hash,
-            self.chain_tip.anchored_header.block_hash()
-        );
-
-        Ok(consumed)
+    pub fn epoch_finish(self, tx: ClarityTx) -> ExecutionCost {
+        tx.finish_block_proposal()
     }
+
     /// Unconditionally build an anchored block from a list of transactions.
     ///  Used in test cases
     #[cfg(test)]
@@ -2134,7 +2126,7 @@ impl StacksBlockBuilder {
             Some(mblock)
         };
 
-        let cost = builder.epoch_finish(epoch_tx)?;
+        let cost = builder.epoch_finish(epoch_tx);
         Ok((block, size, cost, mblock_opt))
     }
 
@@ -2396,10 +2388,9 @@ impl StacksBlockBuilder {
             return Err(Error::MinerAborted);
         }
 
-        // save the block so we can build microblocks off of it
         let block = builder.mine_anchored_block(&mut epoch_tx);
         let size = builder.bytes_so_far;
-        let consumed = builder.epoch_finish(epoch_tx)?;
+        let consumed = builder.epoch_finish(epoch_tx);
 
         let ts_end = get_epoch_time_ms();
 

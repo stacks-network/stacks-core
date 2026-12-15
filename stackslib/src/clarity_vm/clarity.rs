@@ -21,7 +21,7 @@ use clarity::consts::CHAIN_ID_TESTNET;
 use clarity::vm::analysis::AnalysisDatabase;
 pub use clarity::vm::clarity::{ClarityConnection, ClarityError};
 use clarity::vm::clarity::{TransactionConfig, TransactionConnection, TransactionOutput};
-use clarity::vm::contexts::{AssetMap, OwnedEnvironment};
+use clarity::vm::contexts::{AssetMap, CalleeFilter, OwnedEnvironment};
 use clarity::vm::costs::{CostTracker, ExecutionCost, LimitedCostTracker};
 use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, ClarityExecutionCache, HeadersDB,
@@ -30,7 +30,6 @@ use clarity::vm::database::{
 use clarity::vm::errors::VmExecutionError;
 use clarity::vm::events::{STXEventType, STXMintEventData};
 use clarity::vm::hooks::EvalHook;
-use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::resource_limiter::ResourceBudget;
 use clarity::vm::types::{BoundedErrorString, PrincipalData, QualifiedContractIdentifier, Value};
 use clarity::vm::{ClarityVersion, ContractName};
@@ -200,15 +199,14 @@ pub trait WritableMarfStore:
 /// chainstate.  Once committed, it will persist -- it may be built upon, and a subsequent attempt
 /// to build the same trie will fail.
 ///
-/// The Stacks node commits tries for one of three purposes:
+/// The Stacks node commits tries for one of two purposes:
 /// * It processed a block, and needs to persist its trie in the chainstate proper.
-/// * It mined a block, and needs to persist its trie outside of the chainstate proper. The miner
-///   may build on it later.
 /// * It processed an unconfirmed microblock (Stacks 2.x only), and needs to persist the
 ///   unconfirmed chainstate outside of the chainstate proper so that the microblock miner can
 ///   continue to build on it and the network can service RPC requests on its state.
 ///
 /// These needs are each captured in distinct methods for committing this transaction.
+/// A mined or proposed block commits nothing: it is dropped with `drop_current_trie()`.
 pub trait ClarityMarfStoreTransaction {
     /// Commit all inserted metadata and associate it with the block trie identified by `target`.
     /// It can later be deleted via `drop_metadata_for()` if given the same taret.
@@ -249,15 +247,6 @@ pub trait ClarityMarfStoreTransaction {
     /// Returns Ok(()) if the block trie was successfully persisted.
     /// Returns Err(..) if there was an error in trying to persist this block trie.
     fn commit_to_processed_block(self, target: &StacksBlockId) -> Result<(), VmExecutionError>;
-
-    /// Store a mined block's trie that this transaction was creating.
-    /// This function is distinct from `commit_to_processed_block()` in that the stored block will
-    /// not be added to the chainstate. However, it must be persisted so that the node can later
-    /// build on it.
-    ///
-    /// Returns Ok(()) if the block trie was successfully persisted.
-    /// Returns Err(..) if there was an error trying to persist this MARF trie.
-    fn commit_to_mined_block(self, target: &StacksBlockId) -> Result<(), VmExecutionError>;
 
     /// Persist the unconfirmed state trie so that other parts of the Stacks node can read from it
     /// (such as to handle pending transactions or process RPC requests on it).
@@ -1085,20 +1074,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
         self.cost_track.unwrap()
     }
 
-    /// Commits all changes in the current block by
-    /// (1) committing the current MARF tip to storage,
-    /// (2) committing side-storage.
-    ///    before this saves, it updates the metadata headers in
-    ///    the sidestore so that they don't get stepped on after
-    ///    a miner re-executes a constructed block.
-    pub fn commit_mined_block(
-        self,
-        bhh: &StacksBlockId,
-    ) -> Result<LimitedCostTracker, ClarityError> {
-        debug!("Commit mined Clarity datastore to {}", bhh);
-        self.datastore.commit_to_mined_block(bhh)?;
-
-        Ok(self.cost_track.unwrap())
+    /// Roll back a mined or proposed block and return its cost tracker.
+    /// The block is executed again when it is appended, so nothing it wrote needs to be kept.
+    pub fn finish_block_proposal(self) -> LimitedCostTracker {
+        self.datastore.drop_current_trie();
+        self.cost_track.unwrap()
     }
 
     /// Save all unconfirmed state by
@@ -1341,11 +1321,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
                 let (_, _, _burnchain_params_events) = tx_conn
                     .run_contract_call(
-                        &consts_setter,
+                        consts_setter,
                         None,
-                        &pox_2_contract_id,
+                        pox_2_contract_id,
                         "set-burnchain-parameters",
-                        &params,
+                        params,
                         |_, _| None,
                         &ResourceBudget::unlimited(),
                     )
@@ -1573,11 +1553,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
                 let (_, _, _burnchain_params_events) = tx_conn
                     .run_contract_call(
-                        &consts_setter,
+                        consts_setter,
                         None,
-                        &pox_3_contract_id,
+                        pox_3_contract_id,
                         "set-burnchain-parameters",
-                        &params,
+                        params,
                         |_, _| None,
                         &ResourceBudget::unlimited(),
                     )
@@ -1689,11 +1669,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
                 let (_, _, _burnchain_params_events) = tx_conn
                     .run_contract_call(
-                        &consts_setter,
+                        consts_setter,
                         None,
-                        &pox_4_contract_id,
+                        pox_4_contract_id,
                         "set-burnchain-parameters",
-                        &params,
+                        params,
                         |_, _| None,
                         &ResourceBudget::unlimited(),
                     )
@@ -2153,11 +2133,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
                 let (_, _, _burnchain_params_events) = tx_conn
                     .run_contract_call(
-                        &consts_setter,
+                        consts_setter,
                         None,
-                        &pox_5_contract_id,
+                        pox_5_contract_id,
                         "set-burnchain-parameters",
-                        &params,
+                        params,
                         |_, _| None,
                         &ResourceBudget::unlimited(),
                     )
@@ -2202,6 +2182,32 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
             });
 
             info!("Epoch 4.1 initialized");
+            (old_cost_tracker, Ok(vec![]))
+        })
+    }
+
+    pub fn initialize_epoch_4_2(&mut self) -> Result<Vec<StacksTransactionReceipt>, ClarityError> {
+        // use the `using!` statement to ensure that the old cost_tracker is placed
+        //  back in all branches after initialization
+        using!(self.cost_track, "cost tracker", |old_cost_tracker| {
+            // epoch initialization is *free*.
+            // NOTE: this also means that cost functions won't be evaluated.
+            self.cost_track.replace(LimitedCostTracker::new_free());
+            self.epoch = StacksEpochId::Epoch42;
+            self.as_transaction(|tx_conn| {
+                // bump the epoch in the Clarity DB
+                tx_conn
+                    .with_clarity_db(|db| {
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch42)?;
+                        Ok(())
+                    })
+                    .unwrap();
+
+                // require 4.2 rules henceforth in this connection as well
+                tx_conn.epoch = StacksEpochId::Epoch42;
+            });
+
+            info!("Epoch 4.2 initialized");
             (old_cost_tracker, Ok(vec![]))
         })
     }
@@ -2487,9 +2493,8 @@ impl ClarityTransactionConnection<'_, '_> {
         Ok(())
     }
 
-    /// Evaluate a method of a clarity contract in a read-only environment.
-    /// This does not check if the method itself attempted to write,
-    ///  but will always rollback any changes.
+    /// Evaluate a `define-read-only` method of a clarity contract. Calling any other kind of
+    /// function fails.
     ///
     /// The method is invoked as if the contract itself is the tx-sender.
     ///
@@ -2501,17 +2506,24 @@ impl ClarityTransactionConnection<'_, '_> {
         &mut self,
         contract: &QualifiedContractIdentifier,
         method: &str,
-        args: &[SymbolicExpression],
+        args: Vec<Value>,
     ) -> Result<Value, ClarityError> {
         let (result, _, _, _) = self.with_abort_callback(
             |vm_env| {
                 vm_env
-                    .execute_transaction(
+                    .execute_in_env(
                         PrincipalData::Contract(contract.clone()),
                         None,
-                        contract.clone(),
-                        method,
-                        args,
+                        None,
+                        |exec_state, invoke_ctx| {
+                            exec_state.execute_contract(
+                                invoke_ctx,
+                                contract,
+                                method,
+                                args,
+                                CalleeFilter::ReadOnly,
+                            )
+                        },
                     )
                     .map_err(ClarityError::from)
             },
@@ -2560,6 +2572,7 @@ mod tests {
     use clarity::vm::test_util::{TEST_BURN_STATE_DB, TEST_HEADER_DB};
     use clarity::vm::types::{StandardPrincipalData, TupleData, Value};
     use clarity::vm::ClarityName;
+    use rstest::rstest;
     use stacks_common::consts::CHAIN_ID_TESTNET;
     use stacks_common::types::chainstate::ConsensusHash;
     use stacks_common::types::sqlite::NO_PARAMS;
@@ -2897,11 +2910,11 @@ mod tests {
 
             assert_eq!(
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &StandardPrincipalData::transient().into(),
+                    StandardPrincipalData::transient().into(),
                     None,
-                    &contract_identifier,
+                    contract_identifier.clone(),
                     "foo",
-                    &[Value::Int(1)],
+                    vec![Value::Int(1)],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -2918,8 +2931,16 @@ mod tests {
         assert!(conn.get_contract_hash(&contract_identifier).is_ok());
     }
 
-    #[test]
-    pub fn test_block_roll_back() {
+    /// Neither a rolled back block nor a finished block proposal leaves anything in the MARF
+    /// or its side-storage.
+    #[rstest]
+    #[case::rollback_block(|conn: ClarityBlockConnection| conn.rollback_block())]
+    #[case::finish_block_proposal(|mut conn: ClarityBlockConnection| {
+        // block builders seal the trie before finishing
+        conn.seal();
+        conn.finish_block_proposal();
+    })]
+    fn test_block_roll_back(#[case] discard: fn(ClarityBlockConnection)) {
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
         let contract_identifier = QualifiedContractIdentifier::local("foo").unwrap();
@@ -2957,7 +2978,7 @@ mod tests {
                     .unwrap();
             });
 
-            conn.rollback_block();
+            discard(conn);
         }
 
         let mut marf = clarity_instance.destroy();
@@ -2969,13 +2990,18 @@ mod tests {
             RuntimeCheckErrorKind::NoSuchContract(contract_identifier.to_string()).into()
         );
         let sql = conn.get_side_store();
-        // sqlite only have entries
-        assert_eq!(
-            0,
-            sql.query_row::<u32, _, _>("SELECT COUNT(value) FROM data_table", NO_PARAMS, |row| row
-                .get(0))
-                .unwrap()
-        );
+        for table in ["data_table", "metadata_table"] {
+            assert_eq!(
+                0,
+                sql.query_row::<u32, _, _>(
+                    &format!("SELECT COUNT(value) FROM {table}"),
+                    NO_PARAMS,
+                    |row| row.get(0)
+                )
+                .unwrap(),
+                "{table} is not empty"
+            );
+        }
     }
 
     #[test]
@@ -3134,7 +3160,7 @@ mod tests {
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
         let contract_identifier = QualifiedContractIdentifier::local("foo").unwrap();
-        let sender = StandardPrincipalData::transient().into();
+        let sender: PrincipalData = StandardPrincipalData::transient().into();
 
         clarity_instance
             .begin_test_genesis_block(
@@ -3184,11 +3210,11 @@ mod tests {
 
             assert_eq!(
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &sender,
+                    sender.clone(),
                     None,
-                    &contract_identifier,
+                    contract_identifier.clone(),
                     "get-bar",
-                    &[],
+                    vec![],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -3199,11 +3225,11 @@ mod tests {
 
             assert_eq!(
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &sender,
+                    sender.clone(),
                     None,
-                    &contract_identifier,
+                    contract_identifier.clone(),
                     "set-bar",
-                    &[Value::Int(1), Value::Int(1)],
+                    vec![Value::Int(1), Value::Int(1)],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -3215,11 +3241,11 @@ mod tests {
             let e = conn
                 .as_transaction(|tx| {
                     tx.run_contract_call(
-                        &sender,
+                        sender.clone(),
                         None,
-                        &contract_identifier,
+                        contract_identifier.clone(),
                         "set-bar",
-                        &[Value::Int(10), Value::Int(1)],
+                        vec![Value::Int(10), Value::Int(1)],
                         |_, _| Some("testing rollback".into()),
                         &ResourceBudget::unlimited(),
                     )
@@ -3236,11 +3262,11 @@ mod tests {
             // prior transaction should have rolled back due to abort call back!
             assert_eq!(
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &sender,
+                    sender.clone(),
                     None,
-                    &contract_identifier,
+                    contract_identifier.clone(),
                     "get-bar",
-                    &[],
+                    vec![],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -3252,11 +3278,11 @@ mod tests {
             assert!(format!(
                 "{:?}",
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &sender,
+                    sender,
                     None,
-                    &contract_identifier,
+                    contract_identifier.clone(),
                     "set-bar",
-                    &[Value::Int(10), Value::Int(0)],
+                    vec![Value::Int(10), Value::Int(0)],
                     |_, _| Some("testing rollback".into()),
                     &ResourceBudget::unlimited()
                 ))
@@ -3267,11 +3293,11 @@ mod tests {
             // prior transaction should have rolled back due to runtime error
             assert_eq!(
                 conn.as_transaction(|tx| tx.run_contract_call(
-                    &StandardPrincipalData::transient().into(),
+                    StandardPrincipalData::transient().into(),
                     None,
-                    &contract_identifier,
+                    contract_identifier,
                     "get-bar",
-                    &[],
+                    vec![],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -3566,11 +3592,11 @@ mod tests {
             );
             assert!(match conn
                 .as_transaction(|tx| tx.run_contract_call(
-                    &sender,
+                    sender,
                     None,
-                    &contract_identifier,
+                    contract_identifier,
                     "do-expand",
-                    &[],
+                    vec![],
                     |_, _| None,
                     &ResourceBudget::unlimited()
                 ))
@@ -3653,11 +3679,11 @@ mod tests {
             assert_eq!(tx.cache.contracts.misses(), 0);
 
             tx.run_contract_call(
-                &sender,
+                sender.clone(),
                 None,
-                &contract_identifier,
+                contract_identifier.clone(),
                 "noop",
-                &[],
+                vec![],
                 |_, _| None,
                 &ResourceBudget::unlimited(),
             )
@@ -3668,11 +3694,11 @@ mod tests {
             assert!(misses_after_first >= 1, "first call should miss");
 
             tx.run_contract_call(
-                &sender,
+                sender.clone(),
                 None,
-                &contract_identifier,
+                contract_identifier.clone(),
                 "noop",
-                &[],
+                vec![],
                 |_, _| None,
                 &ResourceBudget::unlimited(),
             )
@@ -3699,11 +3725,11 @@ mod tests {
             );
 
             tx.run_contract_call(
-                &sender,
+                sender,
                 None,
-                &contract_identifier,
+                contract_identifier,
                 "noop",
-                &[],
+                vec![],
                 |_, _| None,
                 &ResourceBudget::unlimited(),
             )
