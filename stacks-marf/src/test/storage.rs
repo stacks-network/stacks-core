@@ -564,54 +564,71 @@ fn test_dump_compressed_consume_cow_and_amendment_patches() {
         marf.commit_to(&block_b).unwrap();
     }
 
-    // Block C: modify same 8 keys again -> amendment patches
+    // Block C changes the same eight keys again, creating amendment patches.
     {
         let storage =
             TrieFileStorage::<StacksBlockId>::open(test_path_str, marf_opts.clone()).unwrap();
         let mut marf = MARF::<StacksBlockId>::from_storage(storage);
-        marf.begin(&block_b, &block_c).unwrap();
+        let mut tx = marf.begin_tx().unwrap();
+
+        // Warm the cache with block B's patched root before block C copies it.
+        tx.storage.open_block(&block_b).unwrap();
+        let (root, hash) = Trie::read_root(&mut tx.storage).unwrap();
+        assert!(!root.get_patches().is_empty());
+        assert!(tx.storage.has_resolved_patches());
+
+        // The root's equality check ignores patch history. Compare it explicitly.
+        let (cached, cached_hash) = Trie::read_root(&mut tx.storage).unwrap();
+        assert_eq!(cached_hash, hash);
+        assert_eq!(cached.get_patches(), root.get_patches());
+
+        tx.begin(&block_b, &block_c).unwrap();
         for i in 0u64..8 {
             let mut path_bytes = [0u8; 32];
             path_bytes[24..32].copy_from_slice(&i.to_be_bytes());
             let path = TrieHashType::from_bytes(&path_bytes).unwrap();
             let value = TrieLeaf::new(&[], &[(i + 200) as u8; 40]);
-            marf.insert_raw(path, value).unwrap();
+            MARF::insert_leaf(&mut tx.storage, &block_c, &path, &value).unwrap();
         }
 
-        // Assert: at least one non-leaf node has patches (amendment path).
+        // Check for amendment patches before committing block C.
         {
-            let backend = marf.borrow_storage_backend();
+            let backend = &tx.storage;
             let uncommitted = backend
                 .transient_data()
                 .uncommitted_writes
                 .as_ref()
                 .expect("uncommitted writes should exist");
+
             let trie_ram = uncommitted.1.trie_ram_ref();
             let patch_count = trie_ram
                 .data()
                 .iter()
                 .filter(|(node, _)| !node.is_leaf() && !node.get_patches().is_empty())
                 .count();
+
             assert!(
                 patch_count > 0,
                 "expected at least one non-leaf patched node before block C commit, got 0"
             );
         }
 
-        marf.commit_to(&block_c).unwrap();
+        tx.commit_to(&block_c).unwrap();
     }
 
-    // Verify data integrity at block C
+    // Reopen without a transaction to verify the persisted values independently.
     {
-        let storage = TrieFileStorage::<StacksBlockId>::open(test_path_str, marf_opts).unwrap();
+        let storage =
+            TrieFileStorage::<StacksBlockId>::open(test_path_str, marf_opts.clone()).unwrap();
         let mut marf = MARF::<StacksBlockId>::from_storage(storage);
+        let mut conn = marf.borrow_storage_backend();
+
         for i in 0u64..16 {
             let mut path_bytes = [0u8; 32];
             path_bytes[24..32].copy_from_slice(&i.to_be_bytes());
             let path = TrieHashType::from_bytes(&path_bytes).unwrap();
-            let leaf = MARF::get_path(&mut marf.borrow_storage_backend(), &block_c, &path)
-                .unwrap()
-                .unwrap();
+            let leaf = MARF::get_path(&mut conn, &block_c, &path).unwrap().unwrap();
+
             if i < 8 {
                 assert_eq!(
                     leaf.data.to_vec()[0],
@@ -626,5 +643,19 @@ fn test_dump_compressed_consume_cow_and_amendment_patches() {
                 );
             }
         }
+
+        assert!(!conn.has_resolved_patches());
     }
+
+    // Even transaction-backed reads must bypass the cache in unconfirmed storage.
+    let mut storage =
+        TrieFileStorage::<StacksBlockId>::open_unconfirmed(test_path_str, marf_opts).unwrap();
+    let mut tx = storage.transaction().unwrap();
+
+    let leaf = MARF::get_path(&mut tx, &block_c, &TrieHashType([0; 32]))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(leaf.data, TrieLeaf::new(&[], &[200; 40]).data);
+    assert!(!tx.has_resolved_patches());
 }
