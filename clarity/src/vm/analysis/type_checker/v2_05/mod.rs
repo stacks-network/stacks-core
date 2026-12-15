@@ -432,7 +432,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
 
         runtime_cost(ClarityCostFunction::AnalysisStorage, self, size)?;
 
-        let mut local_context = TypingContext::new(ClarityVersion::Clarity1);
+        let mut local_context = TypingContext::new();
 
         for exp in contract_analysis.expressions.iter() {
             let mut result_res = self.try_type_check_define(exp, &mut local_context);

@@ -163,7 +163,7 @@ pub fn check_special_map(
         checker,
         checker.epoch,
         &accumulated_types,
-        context.clarity_version,
+        checker.clarity_version,
     )?;
     TypeSignature::list_of(mapped_type, min_args)
         .map_err(|_| StaticCheckErrorKind::ConstructedListTooLarge.into())
@@ -198,7 +198,7 @@ pub fn check_special_filter(
             checker,
             checker.epoch,
             &[input_type],
-            context.clarity_version,
+            checker.clarity_version,
         )?;
 
         if TypeSignature::BoolType != filter_type {
@@ -245,7 +245,7 @@ pub fn check_special_fold(
         checker,
         checker.epoch,
         &initial_args,
-        context.clarity_version,
+        checker.clarity_version,
     )?;
 
     // f must _also_ accepts its own return type!
@@ -253,7 +253,7 @@ pub fn check_special_fold(
         checker,
         checker.epoch,
         &[input_type, return_type],
-        context.clarity_version,
+        checker.clarity_version,
     )?;
 
     // An empty sequence returns the initial value unchanged, so the result type
@@ -277,7 +277,7 @@ pub fn check_special_concat(
     context: &TypingContext,
 ) -> Result<TypeSignature, StaticCheckError> {
     // Clarity 6 makes `concat` variadic. Earlier versions require exactly 2 args.
-    if context.clarity_version.supports_variadic_concat() {
+    if checker.clarity_version.supports_variadic_concat() {
         check_arguments_at_least(2, args)?;
     } else {
         check_argument_count(2, args)?;
