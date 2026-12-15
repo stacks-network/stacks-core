@@ -3471,6 +3471,9 @@ fn bitcoin_reorg_extended_tenure() {
         return;
     }
     let num_signers = 5;
+    // Bound by the test proxies below, which forward to bitcoind's own ports.
+    let btc_rpc_proxy_port = gen_random_port();
+    let btc_p2p_proxy_port = gen_random_port();
 
     let mut miners = MultipleMinerTest::new_with_signer_dist(
         num_signers,
@@ -3484,8 +3487,8 @@ fn bitcoin_reorg_extended_tenure() {
         |config| {
             // we will interpose with the testproxy on the second node's bitcoind
             //  connection, so that we can shut off communication before the reorg.
-            config.burnchain.rpc_port = 28132;
-            config.burnchain.peer_port = 28133;
+            config.burnchain.rpc_port = btc_rpc_proxy_port;
+            config.burnchain.peer_port = btc_p2p_proxy_port;
         },
         |signer_port| {
             // only put 1 out of 5 signers on the second node.
@@ -3502,13 +3505,13 @@ fn bitcoin_reorg_extended_tenure() {
 
     let (conf_1, _conf_2) = miners.get_node_configs();
     let btc_p2p_proxy = TestProxy {
-        bind_port: 28133,
+        bind_port: btc_p2p_proxy_port,
         forward_port: conf_1.burnchain.peer_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };
     let btc_rpc_proxy = TestProxy {
-        bind_port: 28132,
+        bind_port: btc_rpc_proxy_port,
         forward_port: conf_1.burnchain.rpc_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
