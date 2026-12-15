@@ -124,6 +124,9 @@ impl CostTracker for TypeChecker<'_, '_> {
 }
 
 impl TypeChecker<'_, '_> {
+    /// Type-checks with the 2.1 rules whatever `epoch` is, so only call it from
+    /// Epoch 2.1; [`crate::vm::analysis::run_analysis`] picks the 2.05 checker
+    /// before that.
     pub fn run_pass(
         epoch: &StacksEpochId,
         contract_analysis: &mut ContractAnalysis,
