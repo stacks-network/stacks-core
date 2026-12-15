@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
 use blockstack_lib::chainstate::stacks::{TenureChangeCause, TransactionPayload, MAX_EPOCH_SIZE};
@@ -40,7 +40,7 @@ use stacks_common::util::hash::Sha512Trunc256Sum;
 use stacks_common::util::secp256k1::MessageSignature;
 #[cfg(test)]
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
-use stacks_common::{debug, define_u8_enum, error};
+use stacks_common::{debug, define_u8_enum, error, info};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// A vote across the signer set for a block
@@ -1999,6 +1999,19 @@ impl SignerDb {
 
         let mut current_db_version = Self::get_schema_version(&sql_tx)?;
         debug!("Current SignerDB schema version: {}", current_db_version);
+        // An existing db that this release has to migrate. A migration can take a minute or more
+        // on a large db, and it runs before the signer starts, so say so at the default log
+        // level. A new db is created in no time and is not announced.
+        let upgrading = current_db_version > 0 && current_db_version < Self::SCHEMA_VERSION;
+        let upgrade_from = current_db_version;
+        let started = Instant::now();
+        if upgrading {
+            info!(
+                "Upgrading the signer db schema, this can take a while on a large db";
+                "from_version" => upgrade_from,
+                "to_version" => Self::SCHEMA_VERSION,
+            );
+        }
 
         for migration in MIGRATIONS.iter() {
             let version = migration.version.as_u32();
@@ -2015,7 +2028,11 @@ impl SignerDb {
                     current_db_version, version
                 )));
             }
-            debug!("Applying SignerDB migration for schema version {}", version);
+            if upgrading {
+                info!("Applying SignerDB migration for schema version {version}");
+            } else {
+                debug!("Applying SignerDB migration for schema version {version}");
+            }
             for statement in migration.statements.iter() {
                 sql_tx.execute_batch(statement)?;
             }
@@ -2051,6 +2068,14 @@ impl SignerDb {
         }
 
         sql_tx.commit()?;
+        if upgrading {
+            info!(
+                "Upgraded the signer db schema";
+                "from_version" => upgrade_from,
+                "to_version" => Self::SCHEMA_VERSION,
+                "elapsed_secs" => started.elapsed().as_secs(),
+            );
+        }
         self.remove_scalar_functions()?;
         Ok(())
     }
