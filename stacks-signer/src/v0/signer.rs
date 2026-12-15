@@ -402,6 +402,10 @@ impl SignerTrait<SignerMessage> for Signer {
         self.check_pending_block_validations(stacks_client);
         self.process_deferred_proposals(stacks_client, sortition_state);
         self.process_due_pre_commit_retries(stacks_client, sortition_state);
+        #[cfg(any(test, feature = "testing"))]
+        for (sender, hash) in self.test_take_released_pre_commits() {
+            self.handle_block_pre_commit(stacks_client, sortition_state, &sender, &hash);
+        }
 
         let mut prior_state = self.local_state_machine.clone();
         let local_signer_protocol_version = self.get_signer_protocol_version();
@@ -635,6 +639,10 @@ impl Signer {
                             if self
                                 .test_ignore_all_pre_commits(&signer_address, signer_signature_hash)
                             {
+                                continue;
+                            }
+                            #[cfg(any(test, feature = "testing"))]
+                            if self.test_defer_pre_commit(&signer_address, signer_signature_hash) {
                                 continue;
                             }
                             self.handle_block_pre_commit(
@@ -1461,12 +1469,16 @@ impl Signer {
     ///   While that holds for every signer, sibling pre-commit weight sums to at most the
     ///   total, so at most one sibling can cross 70% and only one can be signed.
     ///
+    /// The second rule holds for a rival at this height in a *different* tenure too, such as
+    /// the previous tenure's extend racing the next tenure's tenure-start block: the
+    /// exclusivity argument does not care which tenure the two blocks are in. A rival we signed
+    /// there bars us only while the signing-time guard in `handle_block_pre_commit` would
+    /// refuse this block: while the signature is fresh, and unless a reorg we sanctioned
+    /// covers this block.
+    ///
     /// Being barred is announced rather than kept quiet, so that the miner re-sends the block
     /// promptly instead of waiting out its rejection timeout: see
     /// [`Signer::reject_until_sibling_hold_lapses`].
-    ///
-    /// The bar is scoped to one tenure. A block at this height in a *different* tenure is a
-    /// reorg rather than a sibling, and is governed by the reorg-timing rules instead.
     fn sibling_commitment_bars_pre_commit(
         &self,
         stacks_client: &StacksClient,
@@ -1475,7 +1487,6 @@ impl Signer {
         let siblings = self
             .signer_db
             .get_sibling_commitments(
-                &block.header.consensus_hash,
                 block.header.chain_length,
                 &block.header.signer_signature_hash(),
             )
@@ -1487,14 +1498,28 @@ impl Signer {
             .unwrap_or_else(|_| {
                 vec![SiblingCommitment {
                     signer_signature_hash: block.header.signer_signature_hash(),
+                    consensus_hash: block.header.consensus_hash.clone(),
                     signed_self: Some(get_epoch_time_secs()),
                     committed_at: Some(get_epoch_time_secs()),
+                    last_endorsed: get_epoch_time_secs(),
+                    superseded_by: None,
                 }]
             });
         let exclusivity_timeout = self.proposal_config.pre_commit_exclusivity_timeout;
+        let freshness_timeout = self.proposal_config.tenure_last_block_proposal_timeout;
         let now = get_epoch_time_secs();
         siblings.into_iter().find(|sibling| {
-            sibling_bars(sibling, exclusivity_timeout, now)
+            let held = if sibling.consensus_hash == block.header.consensus_hash {
+                sibling_bars(sibling, exclusivity_timeout, now)
+            } else {
+                rival_bars(sibling, exclusivity_timeout, freshness_timeout, now)
+                    && !self.reorg_permit_stands(
+                        stacks_client,
+                        &sibling.as_conflict(block.header.chain_length),
+                        block,
+                    )
+            };
+            held
                 // A sibling we only pre-committed to stops barring as soon as the set has
                 // given up on it: it can never be signed, so committing to its replacement
                 // cannot leave two signable blocks at this height. A sibling we signed goes on
@@ -1605,19 +1630,14 @@ impl Signer {
         block: &NakamotoBlock,
         sibling: &SiblingCommitment,
     ) -> bool {
-        let conflict = SignedConflictInfo {
-            consensus_hash: block.header.consensus_hash.clone(),
-            signer_signature_hash: sibling.signer_signature_hash.clone(),
-            stacks_height: block.header.chain_length,
-            last_endorsed: sibling.committed_at.unwrap_or_default(),
-            signed_self: sibling.signed_self,
-            superseded_by: None,
-        };
-        self.conflict_still_blocks(stacks_client, &conflict)
+        self.conflict_still_blocks(
+            stacks_client,
+            &sibling.as_conflict(block.header.chain_length),
+        )
     }
 
     /// Tell the network we cannot commit to a block yet, because we are already committed to a
-    /// sibling at its height in its tenure.
+    /// sibling at its height.
     ///
     /// Silence would be cheaper to reason about but costs the tenure far more: a miner hearing
     /// nothing at all waits out its full rejection timeout -- 180s by default -- before
@@ -1870,7 +1890,7 @@ impl Signer {
             self.sibling_commitment_bars_pre_commit(stacks_client, &block_info.block)
         {
             warn!(
-                "{self}: Reached the pre-commit threshold for a block, but we are already committed to a sibling at this height in this tenure. Refusing to sign.";
+                "{self}: Reached the pre-commit threshold for a block, but we are already committed to a sibling at this height. Refusing to sign.";
                 "signer_signature_hash" => %block_hash,
                 "block_height" => block_info.block.header.chain_length,
                 "consensus_hash" => %block_info.block.header.consensus_hash,
@@ -2104,7 +2124,7 @@ impl Signer {
         // The same bar as at validation time: a re-proposal must not be a way to emit a
         // pre-commit we could not emit when the block was first validated. A sibling we only
         // pre-committed to will have lapsed by some later re-proposal, which is how this
-        // recovers; a sibling we signed never lapses.
+        // recovers; a sibling we signed in this tenure never lapses.
         if let Some(sibling) =
             self.sibling_commitment_bars_pre_commit(stacks_client, &block_info.block)
         {
@@ -2112,7 +2132,7 @@ impl Signer {
             // carries the block to the far side of the window, and it only keeps re-sending
             // while the rejections it hears stay transient.
             info!(
-                "{self}: Re-proposed block, but we are already committed to a sibling at this height in this tenure. Holding, and saying so.";
+                "{self}: Re-proposed block, but we are already committed to a sibling at this height. Holding, and saying so.";
                 "signer_signature_hash" => %signer_signature_hash,
                 "block_height" => block_info.block.header.chain_length,
                 "consensus_hash" => %block_info.block.header.consensus_hash,
@@ -2894,7 +2914,7 @@ impl Signer {
             // sibling, and signers re-evaluate a transient rejection on re-proposal. By then
             // the hold may have lapsed and the pre-commit goes out.
             info!(
-                "{self}: Validated a block, but we are already committed to a sibling at this height in this tenure. Holding, and saying so.";
+                "{self}: Validated a block, but we are already committed to a sibling at this height. Holding, and saying so.";
                 "signer_signature_hash" => %signer_signature_hash,
                 "block_height" => block_info.block.header.chain_length,
                 "consensus_hash" => %block_info.block.header.consensus_hash,
@@ -3569,6 +3589,10 @@ impl Signer {
 
         // If this isn't our own signature and we haven't seen a pre-commit from this signer yet, try treating it as a pre-commit in case the caller is running an outdated version
         if signer_address != &self.stacks_address && !self.signer_db.has_committed(block_hash, signer_address).inspect_err(|e| warn!("Failed to check if pre-commit message already considered for {signer_address:?} for {block_hash}: {e}")).unwrap_or(false) {
+            #[cfg(any(test, feature = "testing"))]
+            if self.test_defer_pre_commit(signer_address, block_hash) {
+                return;
+            }
             self.handle_block_pre_commit(stacks_client, sortition_state, signer_address, block_hash);
             return;
         }
@@ -3839,6 +3863,24 @@ enum TenurePlacement {
     /// Neither the signer DB nor the node knows the tenure's sortition, so the proposal cannot
     /// be placed yet.
     Unknown,
+}
+
+/// Whether one commitment to a rival in another tenure bars a pre-commit: a fresh endorsement
+/// bars it, as at signing time, and so does a pre-commit of ours for `exclusivity_timeout`,
+/// as for a sibling. Once we have signed the rival, only freshness counts.
+pub(crate) fn rival_bars(
+    rival: &SiblingCommitment,
+    exclusivity_timeout: Duration,
+    freshness_timeout: Duration,
+    now: u64,
+) -> bool {
+    let exclusivity_cutoff = now.saturating_sub(exclusivity_timeout.as_secs());
+    let freshness_cutoff = now.saturating_sub(freshness_timeout.as_secs());
+    rival.last_endorsed > freshness_cutoff
+        || (rival.signed_self.is_none()
+            && rival
+                .committed_at
+                .is_some_and(|committed_at| committed_at > exclusivity_cutoff))
 }
 
 /// Whether one commitment bars a pre-commit: a signature is permanent, a pre-commit holds for

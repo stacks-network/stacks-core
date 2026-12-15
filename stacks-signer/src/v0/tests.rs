@@ -84,6 +84,31 @@ pub static TEST_SIGNERS_IGNORE_BLOCK_RESPONSES: LazyLock<TestFlag<Vec<StacksPubl
 pub static TEST_SIGNERS_IGNORE_PRE_COMMITS: LazyLock<TestFlag<Vec<StacksPublicKey>>> =
     LazyLock::new(TestFlag::default);
 
+/// Hold back incoming block pre-commits that match, as if they were still in flight. See
+/// [`PreCommitDeferral`]. Held pre-commits are processed in arrival order once no entry matches.
+pub static TEST_SIGNERS_DEFER_PRE_COMMITS: LazyLock<TestFlag<Vec<PreCommitDeferral>>> =
+    LazyLock::new(TestFlag::default);
+
+/// Pre-commits held back by [`TEST_SIGNERS_DEFER_PRE_COMMITS`], per receiving signer and reward
+/// cycle: `(sender, signer_signature_hash)` in arrival order.
+static DEFERRED_PRE_COMMITS: LazyLock<Mutex<HashMap<(StacksPublicKey, u64), DeferredPreCommits>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+type DeferredPreCommits = Vec<(StacksAddress, Sha512Trunc256Sum)>;
+
+/// One rule of [`TEST_SIGNERS_DEFER_PRE_COMMITS`]: `receiver` holds back pre-commits from
+/// `sender` (any sender if `None`) for blocks in `consensus_hash` (any tenure if `None`),
+/// including the pre-commit a signature implies. A signer's own pre-commit is tallied directly
+/// when it is emitted, so only its echo through StackerDB is held.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreCommitDeferral {
+    /// The signer that holds the pre-commits back
+    pub receiver: StacksPublicKey,
+    /// Only pre-commits from this signer, if set
+    pub sender: Option<StacksPublicKey>,
+    /// Only pre-commits for blocks in this tenure, if set
+    pub consensus_hash: Option<ConsensusHash>,
+}
+
 /// A global variable that can be used to ignore all block announcements if the signer's public key is in the provided list
 pub static TEST_SIGNERS_IGNORE_BLOCK_ANNOUNCEMENT: LazyLock<TestFlag<Vec<StacksPublicKey>>> =
     LazyLock::new(TestFlag::default);
@@ -481,6 +506,86 @@ impl Signer {
             return true;
         }
         false
+    }
+
+    /// Whether a [`TEST_SIGNERS_DEFER_PRE_COMMITS`] rule holds back this pre-commit
+    fn test_pre_commit_is_deferred(
+        &self,
+        sender: &StacksAddress,
+        signer_signature_hash: &Sha512Trunc256Sum,
+    ) -> bool {
+        let own_key = StacksPublicKey::from_private(&self.private_key);
+        let rules = TEST_SIGNERS_DEFER_PRE_COMMITS.get();
+        rules.iter().any(|rule| {
+            rule.receiver == own_key
+                && rule
+                    .sender
+                    .as_ref()
+                    .is_none_or(|pk| &StacksAddress::p2pkh(self.mainnet, pk) == sender)
+                && rule.consensus_hash.as_ref().is_none_or(|ch| {
+                    self.signer_db
+                        .block_message_info(signer_signature_hash)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|status| status.consensus_hash == ch.to_hex())
+                })
+        })
+    }
+
+    /// Hold back an incoming pre-commit if a [`TEST_SIGNERS_DEFER_PRE_COMMITS`] rule matches it
+    pub fn test_defer_pre_commit(
+        &self,
+        sender: &StacksAddress,
+        signer_signature_hash: &Sha512Trunc256Sum,
+    ) -> bool {
+        if !self.test_pre_commit_is_deferred(sender, signer_signature_hash) {
+            return false;
+        }
+        warn!("{self}: Deferring block pre-commit due to testing directive";
+            "pre_commit" => %signer_signature_hash,
+            "sender" => %sender,
+        );
+        DEFERRED_PRE_COMMITS
+            .lock()
+            .unwrap()
+            .entry((
+                StacksPublicKey::from_private(&self.private_key),
+                self.reward_cycle,
+            ))
+            .or_default()
+            .push((sender.clone(), signer_signature_hash.clone()));
+        true
+    }
+
+    /// Take the held pre-commits no rule matches any more, in arrival order
+    pub fn test_take_released_pre_commits(&self) -> Vec<(StacksAddress, Sha512Trunc256Sum)> {
+        let own_key = (
+            StacksPublicKey::from_private(&self.private_key),
+            self.reward_cycle,
+        );
+        let held = DEFERRED_PRE_COMMITS
+            .lock()
+            .unwrap()
+            .remove(&own_key)
+            .unwrap_or_default();
+        let (still_held, released): (Vec<_>, Vec<_>) = held
+            .into_iter()
+            .partition(|(sender, hash)| self.test_pre_commit_is_deferred(sender, hash));
+        if !still_held.is_empty() {
+            DEFERRED_PRE_COMMITS
+                .lock()
+                .unwrap()
+                .entry(own_key)
+                .or_default()
+                .splice(0..0, still_held);
+        }
+        for (sender, hash) in released.iter() {
+            info!("{self}: Releasing deferred block pre-commit";
+                "pre_commit" => %hash,
+                "sender" => %sender,
+            );
+        }
+        released
     }
 
     /// Ignore block announcements if the TEST_SIGNERS_IGNORE_BLOCK_ANNOUNCEMENT flag is set for the signer's public key
@@ -1396,6 +1501,150 @@ mod async_sibling_validation {
         let outcome = RecordedOutcome::collect(&mut node, &hash_c);
         node.shutdown();
         outcome
+    }
+
+    /// How the signer's commitment to X, the previous tenure's block at the height, is set up
+    /// before the next tenure's tenure-start block Y at that height comes back from validation.
+    enum RivalCommitment {
+        PreCommitted,
+        Signed,
+        /// Pre-committed, and the next sortition was permitted to reorg X's tenure.
+        PreCommittedAndPermitted,
+    }
+
+    /// The incident at mainnet height 9678103: the previous tenure's block X and the next
+    /// tenure's tenure-start block Y share a parent and a height. Commit to X as `commitment`
+    /// says, then validate Y and report what the signer did for Y.
+    fn run_cross_tenure_rival_case(
+        commitment: RivalCommitment,
+        tenure_last_block_proposal_timeout: Duration,
+        pre_commit_exclusivity_timeout: Duration,
+    ) -> RecordedOutcome {
+        let now = get_epoch_time_secs();
+        let (block_y, _, tips) = sibling_fixture(now, false);
+        let parent_tenure = ConsensusHash([0; 20]);
+        let block_x = plain_block(&parent_tenure, &block_y.header.parent_block_id, now + 2);
+        assert_eq!(block_x.header.chain_length, block_y.header.chain_length);
+        let hash_y = block_y.header.signer_signature_hash();
+        let mut node = MockNode::new(
+            tips,
+            tenure_last_block_proposal_timeout,
+            pre_commit_exclusivity_timeout,
+        );
+        node.signer
+            .signer_db
+            .insert_block(&BlockInfo::from(proposal_of(&block_y)))
+            .unwrap();
+        let mut info_x = BlockInfo::from(proposal_of(&block_x));
+        match commitment {
+            RivalCommitment::PreCommitted | RivalCommitment::PreCommittedAndPermitted => {
+                info_x.mark_pre_committed().unwrap()
+            }
+            RivalCommitment::Signed => info_x.mark_locally_accepted(false).unwrap(),
+        }
+        node.signer.signer_db.insert_block(&info_x).unwrap();
+        if matches!(commitment, RivalCommitment::PreCommittedAndPermitted) {
+            let permitting_burn_hash = BurnchainHeaderHash([0xbb; 32]);
+            node.signer
+                .signer_db
+                .mark_tenure_superseded(
+                    &parent_tenure,
+                    1,
+                    &block_y.header.consensus_hash,
+                    &permitting_burn_hash,
+                )
+                .unwrap();
+            node.tips.lock().unwrap().push((
+                format!("/v3/sortitions/burn/{}", permitting_burn_hash.to_hex()),
+                canonical_sortition_response(&permitting_burn_hash, 2),
+            ));
+        }
+
+        node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash_y.clone()));
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&validate_ok(&hash_y)),
+            &result_tx,
+            1,
+            Some(1),
+        );
+        let outcome = RecordedOutcome::collect(&mut node, &hash_y);
+        node.shutdown();
+        outcome
+    }
+
+    #[test]
+    fn a_pre_commit_in_the_previous_tenure_bars_the_next_tenure_start() {
+        // Both blocks crossed 70% pre-commits on mainnet because this bar used to stop at the
+        // tenure boundary. Being barred is announced, and the node's verdict kept.
+        let outcome = run_cross_tenure_rival_case(
+            RivalCommitment::PreCommitted,
+            Duration::ZERO,
+            Duration::from_secs(100_000),
+        );
+        assert_eq!(
+            outcome.summary(),
+            Outcome {
+                responses: Responses::Rejected(RejectReason::NoSignerConsensus),
+                pre_commits: 0,
+                own_pre_commit_persisted: false,
+                signed_self: false,
+                valid: Some(true),
+                reject_reason: None,
+                state: BlockState::Unprocessed,
+            }
+        );
+    }
+
+    #[test]
+    fn a_lapsed_pre_commit_in_the_previous_tenure_does_not_bar() {
+        // The control for the case above: with the window lapsed nothing else refuses Y.
+        let outcome = run_cross_tenure_rival_case(
+            RivalCommitment::PreCommitted,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert!(
+            outcome.own_pre_commit_persisted && outcome.info.signed_self.is_some(),
+            "Y should be pre-committed and signed once the window on X lapses, got {:?}",
+            outcome.summary()
+        );
+    }
+
+    #[test]
+    fn a_stale_signature_in_the_previous_tenure_does_not_bar() {
+        // Unlike a signed sibling in its own tenure, a signed rival in another tenure stops
+        // barring once the signing-time guard would no longer refuse Y. A bar that outlived it
+        // would hold a pre-commit back from a block we are free to sign.
+        let outcome = run_cross_tenure_rival_case(
+            RivalCommitment::Signed,
+            Duration::ZERO,
+            Duration::from_secs(100_000),
+        );
+        assert!(
+            outcome.own_pre_commit_persisted && outcome.info.signed_self.is_some(),
+            "Y should be pre-committed and signed once our signature on X is stale, got {:?}",
+            outcome.summary()
+        );
+    }
+
+    #[test]
+    fn a_sanctioned_reorg_releases_a_pre_commit_in_the_superseded_tenure() {
+        // Under `first_proposal_burn_block_timing` the next tenure may replace what the
+        // previous one built, and our commitment to it must not stand in the way.
+        let outcome = run_cross_tenure_rival_case(
+            RivalCommitment::PreCommittedAndPermitted,
+            Duration::ZERO,
+            Duration::from_secs(100_000),
+        );
+        assert!(
+            outcome.own_pre_commit_persisted && outcome.info.signed_self.is_some(),
+            "Y should be pre-committed and signed under a standing reorg permit, got {:?}",
+            outcome.summary()
+        );
     }
 
     #[test]
@@ -2418,17 +2667,17 @@ mod async_sibling_validation {
         );
     }
 
-    /// Assert that B was refused across a tenure boundary: still pre-committed, but not signed.
+    /// Assert that B was refused across a tenure boundary: not even pre-committed.
     ///
-    /// The pre-commit bar is scoped to one tenure, so a conflict in another tenure leaves us
-    /// free to pre-commit -- a block at this height in a later tenure is a reorg, not a
-    /// sibling, and may legitimately become the block we sign. Only the signature is withheld,
-    /// by the conflict rules at the pre-commit threshold.
+    /// A fresh signature on a block at this height in another tenure bars the pre-commit just
+    /// as it withholds the signature at the threshold, since a pre-commit we could not honor
+    /// would inflate the tally a rival needs to reach. Unlike a signed sibling in B's own
+    /// tenure, it bars only while the signing-time rules would refuse B.
     fn assert_b_refused_across_tenures(info_b: &BlockInfo, context: &str) {
         assert_eq!(
             info_b.state,
-            BlockState::PreCommitted,
-            "block B should be pre-committed but not promoted ({context}), got: {}",
+            BlockState::Unprocessed,
+            "block B should not be pre-committed ({context}), got: {}",
             info_b.state
         );
         assert!(
@@ -3256,10 +3505,11 @@ mod sticky_rejections {
 mod pre_commit_exclusivity {
     use std::time::Duration;
 
+    use clarity::types::chainstate::ConsensusHash;
     use clarity::util::hash::Sha512Trunc256Sum;
 
     use crate::signerdb::SiblingCommitment;
-    use crate::v0::signer::sibling_bars;
+    use crate::v0::signer::{rival_bars, sibling_bars};
 
     const NOW: u64 = 1_000_000;
     const WINDOW: Duration = Duration::from_secs(10);
@@ -3267,8 +3517,11 @@ mod pre_commit_exclusivity {
     fn sibling(signed_self: Option<u64>, committed_at: Option<u64>) -> SiblingCommitment {
         SiblingCommitment {
             signer_signature_hash: Sha512Trunc256Sum([0xab; 32]),
+            consensus_hash: ConsensusHash([0xcd; 20]),
             signed_self,
             committed_at,
+            last_endorsed: signed_self.unwrap_or_default(),
+            superseded_by: None,
         }
     }
 
@@ -3316,6 +3569,42 @@ mod pre_commit_exclusivity {
     fn a_zero_window_leaves_only_the_permanent_rule() {
         let fresh = sibling(None, Some(NOW));
         assert!(!sibling_bars(&fresh, Duration::ZERO, NOW));
+    }
+
+    const FRESHNESS: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn a_pre_committed_rival_in_another_tenure_bars_for_the_window() {
+        assert!(rival_bars(
+            &sibling(None, Some(NOW - 1)),
+            WINDOW,
+            FRESHNESS,
+            NOW
+        ));
+        let lapsed = sibling(None, Some(NOW - WINDOW.as_secs()));
+        assert!(!rival_bars(&lapsed, WINDOW, Duration::ZERO, NOW));
+    }
+
+    #[test]
+    fn a_signed_rival_in_another_tenure_bars_only_while_fresh() {
+        let fresh = sibling(Some(NOW - 1), Some(NOW - 1));
+        assert!(rival_bars(&fresh, Duration::ZERO, FRESHNESS, NOW));
+        // The same signature in the proposal's own tenure would bar forever.
+        let stale = sibling(Some(NOW - 10_000), Some(NOW - 10_000));
+        assert!(!rival_bars(&stale, WINDOW, FRESHNESS, NOW));
+        assert!(sibling_bars(&stale, WINDOW, NOW));
+        // Nor does the pre-commit that preceded the signature hold it past freshness.
+        let just_signed = sibling(Some(NOW - 1), Some(NOW - 1));
+        assert!(!rival_bars(&just_signed, WINDOW, Duration::ZERO, NOW));
+    }
+
+    #[test]
+    fn a_rival_the_group_signed_bars_while_fresh() {
+        // As at signing time, a group signature we only observed counts as an endorsement.
+        let mut group_signed = sibling(None, Some(NOW - 10_000));
+        group_signed.last_endorsed = NOW - 1;
+        assert!(rival_bars(&group_signed, WINDOW, FRESHNESS, NOW));
+        assert!(!rival_bars(&group_signed, WINDOW, Duration::ZERO, NOW));
     }
 
     #[test]

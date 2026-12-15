@@ -3290,11 +3290,18 @@ fn reorg_locally_accepted_blocks_across_tenures_succeeds() {
     TEST_SIGNERS_SKIP_BLOCK_RESPONSE_BROADCAST.set(Vec::new());
     TEST_MINE_SKIP.set(false);
 
-    let block_n_1_prime =
-        wait_for_block_pushed_and_tip(30, info_before.stacks_tip_height + 1, &miner_pk, || {
-            signer_test.get_peer_info().stacks_tip
-        })
-        .expect("Timed out waiting for block N+1' to be mined");
+    // Every signer pre-committed N+1 in the previous tenure and none has abandoned it, so they
+    // hold N+1' for the exclusivity window before pre-committing it.
+    let exclusivity_window_secs = signer_test.signer_configs[0]
+        .pre_commit_exclusivity_timeout
+        .as_secs();
+    let block_n_1_prime = wait_for_block_pushed_and_tip(
+        exclusivity_window_secs + 30,
+        info_before.stacks_tip_height + 1,
+        &miner_pk,
+        || signer_test.get_peer_info().stacks_tip,
+    )
+    .expect("Timed out waiting for block N+1' to be mined");
     assert_ne!(
         block_n_1_prime.header.signer_signature_hash(),
         block_n_1_proposal.header.signer_signature_hash()
