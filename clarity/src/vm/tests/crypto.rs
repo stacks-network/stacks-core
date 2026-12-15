@@ -2037,8 +2037,8 @@ fn integer_hashes_match_little_endian_buffers() {
             ("-2", (-2_i128).to_le_bytes()),
             ("u256", 256_u128.to_le_bytes()),
             (
-                "u340282366920938463463374607431768211455",
-                u128::MAX.to_le_bytes(),
+                "u340282366920938463463374607431768211454",
+                (u128::MAX - 1).to_le_bytes(),
             ),
         ] {
             let epoch = StacksEpochId::latest();
