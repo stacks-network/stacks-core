@@ -22,7 +22,9 @@ use libsigner::v0::messages::RejectReason;
 use stacks::chainstate::nakamoto::ProblematicTxMarker;
 use stacks::types::chainstate::{StacksPrivateKey, StacksPublicKey};
 use stacks::util::secp256k1::Secp256k1PublicKey;
-use stacks_signer::v0::tests::TEST_IGNORE_ALL_BLOCK_PROPOSALS;
+use stacks_signer::v0::tests::{
+    TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
+};
 use stacks_signer::v0::SpawnedSigner;
 
 use crate::nakamoto_node::miner::TEST_BROADCAST_PROPOSAL_STALL;
@@ -143,7 +145,10 @@ fn signers_reject_blocks_with_problematic_txs() {
             .expect("Miner did not propose a tenure change block");
     // Pause further proposals from the miner for granular control.
     TEST_BROADCAST_PROPOSAL_STALL.set(vec![miner_pubk.clone()]);
-    // Allow signers to consider incoming proposals again.
+    // Allow signers to consider incoming proposals again, except the original one: a signer
+    // may read it late, and the miner re-sends it on timeout.
+    TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH
+        .set(vec![block_proposal.block.header.signer_signature_hash()]);
     TEST_IGNORE_ALL_BLOCK_PROPOSALS.set(vec![]);
 
     info!(
