@@ -566,9 +566,9 @@ impl StacksClient {
     /// this block, so two answers for the same cycle differ exactly when the canonical fork
     /// has moved to a different calculation of the reward set.
     ///
-    /// Returns `Ok(None)` if the node answers but cannot name the block: it predates this
-    /// endpoint, the reward set has not been calculated yet, or it was calculated by a
-    /// pre-Nakamoto block.
+    /// Returns `Ok(None)` if the node answers 404 or 400, as it does when it cannot name the
+    /// block: it predates this endpoint, the reward set has not been calculated yet, or it was
+    /// calculated by a pre-Nakamoto block. Any other error status is a `RequestFailure`.
     pub fn get_reward_set_calculation_block(
         &self,
         reward_cycle: u64,
@@ -590,12 +590,17 @@ impl StacksClient {
                 .send()
                 .map_err(|e| RetryError::transient(e.into()))?;
             let status = response.status();
-            if !status.is_success() {
+            if status == reqwest::StatusCode::NOT_FOUND
+                || status == reqwest::StatusCode::BAD_REQUEST
+            {
                 debug!("StacksClient: No reward set calculation block available";
                     "reward_cycle" => reward_cycle,
                     "status" => %status,
                 );
                 return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(RetryError::permanent(ClientError::RequestFailure(status)));
             }
             let calculation_block: GetStackerSetCalculationBlockResponse =
                 response.json().map_err(|e| {
@@ -1301,5 +1306,18 @@ mod tests {
             GlobalConfig::load_from_file("./src/tests/conf/signer-custom-chain-id.toml").unwrap(),
         );
         assert_eq!(mock.client.chain_id, 0x80000100);
+    }
+
+    #[test]
+    fn get_reward_set_calculation_block_fails_on_other_errors() {
+        let mock = MockServerClient::new();
+        let h = spawn(move || mock.client.get_reward_set_calculation_block(5));
+        write_response(mock.server, b"HTTP/1.1 502 Bad Gateway\n\n");
+        assert!(matches!(
+            h.join().unwrap(),
+            Err(ClientError::RequestFailure(
+                reqwest::StatusCode::BAD_GATEWAY
+            ))
+        ));
     }
 }
