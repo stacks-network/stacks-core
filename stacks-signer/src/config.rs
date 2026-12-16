@@ -186,9 +186,9 @@ pub struct SignerConfig {
     /// Time to wait for the last block of a tenure to be globally accepted or rejected
     /// before considering a new miner's block at the same height as potentially valid.
     pub tenure_last_block_proposal_timeout: Duration,
-    /// How long our pre-commit to a block holds us to it, barring a pre-commit to a sibling
-    /// at the same height in the same tenure. A pre-commit declares that we will sign the
-    /// block once it reaches the threshold, so pre-committing to both siblings would let each
+    /// How long our pre-commit to a block holds us to it, barring a pre-commit to another
+    /// block at the same height, in any tenure. A pre-commit declares that we will sign the
+    /// block once it reaches the threshold, so pre-committing to both blocks would let each
     /// cross a threshold that only one of them can ever convert into signatures.
     pub pre_commit_exclusivity_timeout: Duration,
     /// How much time to wait for a block proposal validation response before marking the block invalid
@@ -254,9 +254,9 @@ pub struct GlobalConfig {
     /// Time to wait for the last block of a tenure to be globally accepted or rejected
     /// before considering a new miner's block at the same height as potentially valid.
     pub tenure_last_block_proposal_timeout: Duration,
-    /// How long our pre-commit to a block holds us to it, barring a pre-commit to a sibling
-    /// at the same height in the same tenure. A pre-commit declares that we will sign the
-    /// block once it reaches the threshold, so pre-committing to both siblings would let each
+    /// How long our pre-commit to a block holds us to it, barring a pre-commit to another
+    /// block at the same height, in any tenure. A pre-commit declares that we will sign the
+    /// block once it reaches the threshold, so pre-committing to both blocks would let each
     /// cross a threshold that only one of them can ever convert into signatures.
     pub pre_commit_exclusivity_timeout: Duration,
     /// How long to wait for a response from a block proposal validation response from the node
