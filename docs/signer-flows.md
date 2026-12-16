@@ -292,7 +292,7 @@ flowchart TB
     OK -- "Reject" --> HVR["handle_block_validate_reject:<br/>record reject_reason,<br/>mark_locally_rejected,<br/>broadcast rejection"]:::bad
     HVO --> RECHECK{"still consistent with our DB?<br/>check_block_against_signer_db_state<br/>→ section 7"}
     RECHECK -- no --> REJ["record reject_reason,<br/>mark_locally_rejected,<br/>handle_block_rejection,<br/>broadcast rejection"]:::bad
-    RECHECK -- yes --> BAR{"already committed to a sibling at this<br/>height in this tenure, and not released?<br/>sibling_commitment_bars_pre_commit → section 5"}
+    RECHECK -- yes --> BAR{"already committed to a sibling at this<br/>height, in any tenure, and not released?<br/>sibling_commitment_bars_pre_commit → section 5"}
     BAR -- yes --> HOLD["record valid = true only (a verdict,<br/>not a commitment); answer with transient<br/>NoSignerConsensus: reject_until_sibling_hold_lapses"]:::hold
     BAR -- no --> PC["mark_pre_committed<br/>(stamps valid and approved_time)"]
     PC --> SEND["send_block_pre_commit<br/>(broadcast over StackerDB)"]
@@ -327,7 +327,7 @@ flowchart TB
     TH -- no --> N3(["wait for more pre-commits"])
     TH -- yes --> RECHECK{"chainstate checks still pass?<br/>check_block_against_signer_db_state<br/>→ section 7"}
     RECHECK -- no --> REJ["mark_locally_rejected,<br/>handle_block_rejection,<br/>broadcast rejection"]:::bad
-    RECHECK -- yes --> SAME{"our own signature, or an unexpired<br/>pre-commit, on a sibling in the SAME tenure?<br/>signed_self conflict / sibling_commitment_bars_pre_commit"}
+    RECHECK -- yes --> SAME{"our own signature on a sibling in the SAME tenure,<br/>or a live commitment to a sibling in ANY tenure?<br/>signed_self conflict / sibling_commitment_bars_pre_commit"}
     SAME -- "yes, and conflict_still_blocks<br/>cannot prove it dead" --> HOLDS["refuse to sign<br/>(a signed sibling: until a burnchain fork kills it;<br/>a pre-committed one: until the window lapses<br/>or the set abandons it)"]:::hold
     SAME -- "no, or it is dead" --> CONF["signed conflicts at height ≥ h,<br/>in ANY tenure<br/>get_signed_conflicts"]
     CONF --> FRESH{"for each conflict:<br/>still fresh?<br/>last_endorsed > cutoff"}
@@ -502,16 +502,25 @@ signature columns rather than on state.
 A pre-commit promises a signature once the block reaches the threshold, which
 makes the pre-commit threshold a prediction of the signature threshold. Two
 siblings both crossing it is what lets the set split its signatures and stall,
-so a pre-commit is exclusive: while we are committed to one block at a height
-in a tenure, we do not pre-commit to another. A sibling we _signed_ bars this
-permanently (the rule above); one we only pre-committed to bars it for
+so a pre-commit is exclusive: while we are committed to one block at a height,
+we do not pre-commit to another at that height, in the same tenure or in
+another. One we only pre-committed to bars it for
 `pre_commit_exclusivity_timeout_secs` (default 30s), which bounds sibling
-pre-commit weight to at most the total weight for the window.
+pre-commit weight to at most the total weight for the window. One we _signed_
+bars it permanently in the same tenure (the rule above). In another tenure, a
+signed block bars it only while the signing-time guard would refuse: while the
+signature is fresh (`tenure_last_block_proposal_timeout_secs`), and unless a
+reorg we sanctioned covers this block.
 `sibling_commitment_bars_pre_commit` enforces it in three places: at
 validate-ok (section 4), on every cached re-proposal, and at signing time in
 `handle_block_pre_commit` -- the last so that the rest of the set converging on
 the sibling cannot release us while our own commitment is still inside its
 window.
+
+The cross-tenure case is the tenure change: the previous miner's extend and the
+new miner's tenure-start block can sit at the same height. Without the bar, a
+signer could pre-commit both, both could cross the threshold, and the
+signatures could split between them so that neither is signed.
 
 The hold answers rather than staying silent. A miner that hears nothing waits
 out its full rejection timeout (180s by default) before re-sending, so the
@@ -534,8 +543,10 @@ sees it.
 given up on the sibling: `sibling_was_abandoned` tallies the weight behind
 rejections of it whose reason is _final_, and if that passes the rejection
 threshold the sibling can never be signed, so there is nothing left for the
-commitment to protect. Finality is decided by `reject_prefix_is_final` from
-the stored reason prefix, and it has to be conservative in two ways. First,
+commitment to protect. The tally uses our signer set's weights, so it applies
+only to a sibling from our own reward cycle. A sibling from another reward
+cycle keeps its hold until the window expires. Finality is decided by
+`reject_prefix_is_final` from the stored reason prefix, and it has to be conservative in two ways. First,
 the hold's own `NoSignerConsensus` must not count, or in exactly the split the
 window exists for, the barred signers' hold messages would release the bar
 that produced them. Second, a rejection raised at proposal intake
