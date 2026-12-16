@@ -78,10 +78,8 @@ pub fn buff_to_int_generic(
                 } else {
                     transfer_buffer.len() - original_slice.len()
                 };
-                for (from_index, _) in original_slice.iter().enumerate() {
-                    let to_index = from_index + offset;
-                    transfer_buffer[to_index] = original_slice[from_index];
-                }
+                transfer_buffer[offset..offset + original_slice.len()]
+                    .copy_from_slice(original_slice);
                 let value = conversion_fn(transfer_buffer);
                 Ok(value)
             }
