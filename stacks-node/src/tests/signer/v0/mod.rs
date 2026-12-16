@@ -93,7 +93,7 @@ use stacks_signer::v0::SpawnedSigner;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
-use super::{wait_for_node_commit, SignerTest};
+use super::{agreed_protocol_version, wait_for_node_commit, SignerTest};
 use crate::event_dispatcher::TEST_SKIP_BLOCK_ANNOUNCEMENT;
 use crate::nakamoto_node::miner::{
     fault_injection_stall_miner, fault_injection_try_stall_miner, fault_injection_unstall_miner,
@@ -3965,6 +3965,11 @@ fn multiple_miners_mock_sign_epoch_25() {
         |_| {},
         |config| {
             config.miner.pre_nakamoto_mock_signing = true;
+            // With the usual test prepare length of 5, two epoch 2.x miners forking 3/2 across
+            // a prepare phase both reach the regtest anchor threshold of 2, and the node panics
+            // on a second anchor block. A length of 3 restores the invariant asserted by
+            // `PoxConstants::new`: `anchor_threshold > prepare_length / 2`.
+            config.burnchain.pox_prepare_length = Some(3);
             let epochs = config.burnchain.epochs.as_mut().unwrap();
             epochs.truncate_after(StacksEpochId::Epoch30);
             epochs[StacksEpochId::Epoch25].end_height = 251;
@@ -4095,7 +4100,7 @@ fn signer_set_rollover() {
 
     let run_stamp = rand::random();
 
-    let rpc_port = 51024;
+    let rpc_port = gen_random_port();
     let rpc_bind = format!("127.0.0.1:{rpc_port}");
 
     // Setup the new signers that will take over
@@ -4609,10 +4614,10 @@ fn signer_multinode_rollover() {
         .collect();
     let new_signers_port_start = 3000 + num_signers;
 
-    let node_1_rpc = 40553;
-    let node_1_p2p = 40554;
-    let node_2_rpc = 50553;
-    let node_2_p2p = 50554;
+    let node_1_rpc = gen_random_port();
+    let node_1_p2p = gen_random_port();
+    let node_2_rpc = gen_random_port();
+    let node_2_p2p = gen_random_port();
     let localhost = "127.0.0.1";
     let node_1_rpc_bind = format!("{localhost}:{node_1_rpc}");
 
@@ -5002,7 +5007,7 @@ fn multiple_miners_with_nakamoto_blocks() {
 /// The stacks node is then advanced to Epoch 3.0 boundary to allow block signing.
 ///
 /// Test Execution:
-/// The node mines 1 stacks block N (all signers sign it). The subsequent block N+1 is proposed and >70% accept it.
+/// The node mines 1 stacks block N (the signers sign it). The subsequent block N+1 is proposed and >70% accept it.
 /// The signers delay broadcasting the block and the miner ends its tenure before it receives these signatures. The
 /// miner will propose an invalid block N+1' which all signers reject. The broadcast delay is removed and the miner
 /// proposes a new block N+2 which all signers accept.
@@ -5091,15 +5096,32 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     info!("Forcing miner to ignore block responses for block N+1");
     TEST_IGNORE_SIGNERS.set(true);
 
-    info!("------------------------- Wait for All Signers to Update their Canonical Tip to Block N -------------------------");
+    info!("------------------------- Wait for All Signers to Finish Processing Block N -------------------------");
     let current_rc = signer_test.get_current_reward_cycle();
     let expected_tip = block_n.header.signer_signature_hash();
+    let all_signers = signer_test.signer_test_pks();
     wait_for(30, || {
+        // A signer that reads the proposal for block N after its node processed the block
+        // rejects it without storing it, so its canonical tip never becomes block N.
+        let rejecting_signers: Vec<_> = get_stackerdb_signer_messages()
+            .into_iter()
+            .filter_map(|(_chunk, message)| match message {
+                SignerMessage::BlockResponse(BlockResponse::Rejected(rejection))
+                    if rejection.signer_signature_hash == expected_tip
+                        && rejection.response_data.reject_reason
+                            == RejectReason::InvalidParentBlock =>
+                {
+                    rejection.recover_public_key().ok()
+                }
+                _ => None,
+            })
+            .collect();
         let states = signer_test.get_all_states();
-        let canonical_tips = states
+        let finished_signers = states
             .iter()
-            .filter(|state| {
-                state
+            .zip(all_signers.iter())
+            .filter(|(state, signer_pk)| {
+                let tip_is_block_n = state
                     .signer_canonical_tips
                     .iter()
                     .find_map(|(rc, block_info_opt)| {
@@ -5112,13 +5134,14 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
                     .map(|block_info| {
                         block_info.block.header.signer_signature_hash() == expected_tip
                     })
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                tip_is_block_n || rejecting_signers.contains(signer_pk)
             })
             .count();
 
-        Ok(canonical_tips == num_signers)
+        Ok(finished_signers == num_signers)
     })
-    .expect("Timed out waiting for all signers to update their global state to Block N");
+    .expect("Timed out waiting for all signers to finish processing Block N");
 
     info!("Delaying signer block N+1 broadcasting to the miner");
     TEST_PAUSE_BLOCK_BROADCAST.set(true);
@@ -5140,7 +5163,6 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     info!("Submitted tx {tx} in to attempt to mine block N+1");
     let block_n_1 = wait_for_block_proposal_block(30, info_before.stacks_tip_height + 1, &miner_pk)
         .expect("Timed out waiting for block N+1 to be proposed");
-    let all_signers = signer_test.signer_test_pks();
     wait_for_block_global_acceptance_from_signers(
         30,
         &block_n_1.header.signer_signature_hash(),
@@ -5211,7 +5233,8 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     )
     .expect("Timed out waiting for signer state to update");
 
-    // Induce block N+2 to get mined
+    // The miner mines block N+2, its tenure change block, on its own. The transfer lands in
+    // it or, if it arrives too late, in the next block.
     let transfer_tx = make_stacks_transfer_serialized(
         &sender_sk,
         sender_nonce,
@@ -5222,17 +5245,30 @@ fn miner_recovers_when_broadcast_block_delay_across_tenures_occurs() {
     );
 
     let tx = submit_tx(&http_origin, &transfer_tx);
-    info!("Submitted tx {tx} in attempt to mine block N+2");
+    info!("Submitted tx {tx} to be mined in or after block N+2");
 
     info!(
         "------------------------- Wait for block N+2 at height {} -------------------------",
         info_before.stacks_tip_height + 2
     );
-    let block_n_2 =
-        wait_for_block_pushed_and_tip(30, info_before.stacks_tip_height + 2, &miner_pk, || {
-            signer_test.get_peer_info().stacks_tip
-        })
+    let block_n_2_height = info_before.stacks_tip_height + 2;
+    let block_n_2 = wait_for_block_pushed_by_miner_key(30, block_n_2_height, &miner_pk)
         .expect("Timed out waiting for block N+2 to be mined");
+    // The tip may already be past block N+2, so check the node's block at that height instead.
+    let block_n_2_url = format!("{http_origin}/v3/blocks/height/{block_n_2_height}");
+    wait_for(30, || {
+        let Ok(response) = reqwest::blocking::get(&block_n_2_url) else {
+            return Ok(false);
+        };
+        if !response.status().is_success() {
+            return Ok(false);
+        }
+        let block_bytes = response.bytes().map_err(|e| e.to_string())?;
+        let block = NakamotoBlock::consensus_deserialize(&mut &block_bytes[..])
+            .map_err(|e| e.to_string())?;
+        Ok(block.block_id() == block_n_2.block_id())
+    })
+    .expect("Timed out waiting for the node to process block N+2");
     assert_eq!(
         block_n_2.header.parent_block_id,
         block_n_1.header.block_id()
@@ -6552,7 +6588,7 @@ fn injected_signatures_are_ignored_across_boundaries() {
 
     let run_stamp = rand::random();
 
-    let rpc_port = 51024;
+    let rpc_port = gen_random_port();
     let rpc_bind = format!("127.0.0.1:{rpc_port}");
 
     // Setup the new signers that will take over
@@ -8264,14 +8300,18 @@ fn mine_burn_block_and_confirm_signer_rollover(
             .conn(),
     )
     .unwrap();
-    wait_for_state_machine_update(
-        60,
-        &tip.consensus_hash,
-        tip.block_height,
-        None,
-        expected_versions,
-    )
-    .expect("Timed out waiting for signers to send their state updates after a bitcoin block");
+    // `wait_for_state_machine_update` passes with 70% of the signers it is given, so ask for
+    // one signer at a time: each of them must send its expected version.
+    for expected_version in expected_versions {
+        wait_for_state_machine_update(
+            60,
+            &tip.consensus_hash,
+            tip.block_height,
+            None,
+            std::slice::from_ref(expected_version),
+        )
+        .expect("Timed out waiting for a signer to send its state update after a bitcoin block");
+    }
     let info = signer_test.get_peer_info();
     info!(
         "------------------------- Mine Tenure Change Stacks Transaction -------------------------"
@@ -8364,8 +8404,9 @@ fn downgrade_signer_protocol_version() {
 /// Scenario (10 signers):
 /// 1) 30% activated: non-blocking minority activated.
 /// 2) 40% activated: blocking minority activated .
-/// 3) 60% activated: blocking minority unactivated.
-/// 4) 70% activated: non-blocking minority unactivated.
+/// 3) 60% activated: blocking minority unactivated. The old version stays active.
+/// 4) 70% activated: non-blocking minority unactivated. The activated signers switch to
+///    `SUPPORTED_SIGNER_PROTOCOL_VERSION`.
 /// 5) 100% activated: all signers activated.
 #[test]
 #[ignore]
@@ -8409,30 +8450,30 @@ fn rollover_signer_protocol_version() {
 
     signer_test.boot_to_epoch_3();
 
-    let old_versions: Vec<_> = signer_test
-        .signer_addresses_versions()
-        .into_iter()
-        .map(|(address, _)| (address, old_version))
-        .collect();
+    // Each signer sends the version the signers agree on, capped by the one it supports.
+    let expected_versions = |signer_test: &SignerTest<SpawnedSigner>| -> Vec<_> {
+        let versions = signer_test.signer_addresses_versions();
+        let weights = signer_test.current_reward_set_weights();
+        let agreed_version = agreed_protocol_version(&versions, weights)
+            .expect("The signers should agree on a protocol version");
+        versions
+            .into_iter()
+            .map(|(address, version)| (address, version.min(agreed_version)))
+            .collect()
+    };
 
-    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &old_versions);
+    let versions = expected_versions(&signer_test);
+    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &versions);
 
-    for percent in [40, 60, 70] {
+    for percent in [40, 60, 70, 100] {
         info!("------------------------- Upgrade to {SUPPORTED_SIGNER_PROTOCOL_VERSION} for {percent}% of signers -------------------------");
         signer_test.restart_first_n_signers_with_supported_version(
             pct(num_signers, percent),
             SUPPORTED_SIGNER_PROTOCOL_VERSION,
         );
-        mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &old_versions);
+        let versions = expected_versions(&signer_test);
+        mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &versions);
     }
-
-    info!("------------------------- Upgrade to {SUPPORTED_SIGNER_PROTOCOL_VERSION} for 100% of signers -------------------------");
-    signer_test.restart_first_n_signers_with_supported_version(
-        num_signers,
-        SUPPORTED_SIGNER_PROTOCOL_VERSION,
-    );
-    let new_versions = signer_test.signer_addresses_versions();
-    mine_burn_block_and_confirm_signer_rollover(&mut signer_test, &new_versions);
 
     signer_test.shutdown();
 }
@@ -8457,8 +8498,10 @@ fn miner_stackerdb_version_rollover() {
 
     // These are the proxy upstreams, which are where we will tell the
     //  nodes to bind to.
-    let node_1_p2p_rebind = "127.0.0.1:40402";
-    let node_2_p2p_rebind = "127.0.0.1:40502";
+    let node_1_p2p_rebind_port = gen_random_port();
+    let node_2_p2p_rebind_port = gen_random_port();
+    let node_1_p2p_rebind = format!("127.0.0.1:{node_1_p2p_rebind_port}");
+    let node_2_p2p_rebind = format!("127.0.0.1:{node_2_p2p_rebind_port}");
 
     let mut miners = MultipleMinerTest::new_with_config_modifications(
         num_signers,
@@ -8488,14 +8531,14 @@ fn miner_stackerdb_version_rollover() {
 
     let proxy_1 = TestProxy {
         bind_port: node_1_p2p_bind_port,
-        forward_port: 40402,
+        forward_port: node_1_p2p_rebind_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };
 
     let proxy_2 = TestProxy {
         bind_port: node_2_p2p_bind_port,
-        forward_port: 40502,
+        forward_port: node_2_p2p_rebind_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };

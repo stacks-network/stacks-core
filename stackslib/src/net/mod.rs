@@ -4144,28 +4144,6 @@ pub mod test {
             res
         }
 
-        pub fn with_mining_state<F, R>(&mut self, f: F) -> Result<R, net_error>
-        where
-            F: FnOnce(
-                &mut SortitionDB,
-                &mut TestMiner,
-                &mut TestMiner,
-                &mut TestStacksNode,
-            ) -> Result<R, net_error>,
-        {
-            let mut stacks_node = self.chain.stacks_node.take().unwrap();
-            let mut sortdb = self.chain.sortdb.take().unwrap();
-            let res = f(
-                &mut sortdb,
-                &mut self.chain.miner,
-                &mut self.config.chain_config.spending_account,
-                &mut stacks_node,
-            );
-            self.chain.sortdb = Some(sortdb);
-            self.chain.stacks_node = Some(stacks_node);
-            res
-        }
-
         pub fn with_network_state<F, R>(&mut self, f: F) -> Result<R, net_error>
         where
             F: FnOnce(
@@ -4497,7 +4475,7 @@ pub mod test {
                             parent_microblock_header_opt.as_ref(),
                         );
 
-                    builder.epoch_finish(epoch).unwrap();
+                    builder.epoch_finish(epoch);
                     (stacks_block, microblocks)
                 },
             );

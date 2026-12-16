@@ -26,7 +26,8 @@
 //! that poller so a single `poll()` wakes up on either kind of traffic.
 //!
 //! [`TcpTransport`] carries traffic over plain TCP sockets driven by `mio`, the way the p2p
-//! network always has.
+//! network always has.  In tests, `memory::MemoryTransport` connects peers through in-memory
+//! pipes instead.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -37,6 +38,8 @@ use std::net::SocketAddr;
 use crate::net::poll::{NetworkPollState, NetworkState};
 use crate::net::Error as net_error;
 
+#[cfg(test)]
+pub mod memory;
 pub mod tcp;
 
 pub use self::tcp::TcpTransport;
@@ -150,6 +153,7 @@ pub trait PeerTransport: Send {
     /// Lend out a connection's stream, so it can be used while the transport is borrowed
     /// elsewhere.  The caller must hand it back with [`PeerTransport::restore_stream`].
     /// Returns `None` if there is no such connection, or its stream is already lent out.
+    #[must_use = "a lent stream must be handed back with `PeerTransport::restore_stream`"]
     fn take_stream(&mut self, id: usize) -> Option<LentStream>;
 
     /// Hand back a stream that [`PeerTransport::take_stream`] lent out.

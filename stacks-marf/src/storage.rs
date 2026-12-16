@@ -2269,28 +2269,27 @@ impl<'a, T: MarfTrieId> TrieStorageTransaction<'a, T> {
         }
     }
 
-    /// Discard the current extension and release its lock without committing.
-    ///
-    /// Locks restored by savepoint rollback are released even if serialization already
-    /// consumed the in-memory trie. Lock-release failure leaves no trie to flush;
-    /// the caller must roll back the transaction.
-    pub fn discard_provisional_trie(&mut self) -> Result<(), Error> {
-        if self.data.readonly {
-            return Err(Error::ReadOnlyError);
-        }
+    /// Discard the current extension and release its lock and the serialized lock, without
+    /// committing. Lock-release failure leaves no trie to flush; the caller must roll back the
+    /// transaction.
+    fn discard_provisional_trie(&mut self) -> Result<(), Error> {
+        let open = self.clear_extending_trie();
 
-        // Serialization may have consumed the extension before savepoint rollback restored its lock.
-        let bhh = self
-            .clear_extending_trie()
-            .or_else(|| self.serialized_lock.clone());
-
-        // Reset the read cursor before lock cleanup, even if releasing the lock fails.
+        // Reset the read cursor before lock cleanup, even if releasing a lock fails.
         self.data.set_block(T::sentinel(), None);
 
-        if let Some(bhh) = bhh {
+        if let Some(bhh) = open {
             trie_sql::drop_lock(&self.db, &bhh)?;
         }
+        self.release_serialized_lock()
+    }
 
+    /// Release the lock of an extension serialized earlier in this transaction, which savepoint
+    /// rollback may have restored.
+    pub fn release_serialized_lock(&self) -> Result<(), Error> {
+        if let Some(bhh) = &self.serialized_lock {
+            trie_sql::drop_lock(&self.db, bhh)?;
+        }
         Ok(())
     }
 

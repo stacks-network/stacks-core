@@ -657,7 +657,7 @@ impl Signer {
                     match message {
                         SignerMessage::BlockProposal(block_proposal) => {
                             #[cfg(any(test, feature = "testing"))]
-                            if self.test_ignore_all_block_proposals(block_proposal) {
+                            if self.test_ignore_block_proposal(block_proposal) {
                                 continue;
                             }
                             #[cfg(any(test, feature = "testing"))]

@@ -14,16 +14,19 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::env;
 
-use libsigner::v0::messages::{BlockResponse, SignerMessage};
+use libsigner::v0::messages::{BlockResponse, SignerMessage, StateMachineUpdateMinerState};
 use stacks::chainstate::burn::db::sortdb::SortitionDB;
 use stacks::chainstate::stacks::TenureChangeCause;
 use stacks::net::api::postblock_proposal::TEST_VALIDATE_STALL;
+use stacks::types::chainstate::StacksAddress;
+use stacks_signer::signerdb::SignerDb;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};
 
 use crate::nakamoto_node::miner::TEST_BROADCAST_PROPOSAL_STALL;
 use crate::tests::nakamoto_integrations::wait_for;
+use crate::tests::neon_integrations::get_chain_info;
 use crate::tests::signer::v0::{
     get_stackerdb_signer_messages, wait_for_block_pre_commits_from_signers,
     wait_for_block_pushed_by_miner_key, wait_for_state_machine_update_by_miner_tenure_id,
@@ -96,9 +99,11 @@ fn signer_waits_for_validation_before_signing() {
     let (conf_1, conf_2) = miners.get_node_configs();
     let mut approving_signers = Vec::new();
     let mut stalled_signer = Vec::new();
+    let mut stalled_signer_db_path = None;
     for (config, signer_pk) in signer_configs.iter().zip(all_signers.iter()) {
         if config.node_host == conf_2.node.rpc_bind {
             stalled_signer.push(signer_pk.clone());
+            stalled_signer_db_path = Some(config.db_path.clone());
         } else {
             approving_signers.push(signer_pk.clone());
         }
@@ -131,7 +136,8 @@ fn signer_waits_for_validation_before_signing() {
     miners.ensure_commit_miner_1(&sortdb);
     miners.signer_test.check_signer_states_normal();
 
-    let info_before = miners.get_peer_info();
+    // Not `miners.get_peer_info()`: it asks the first signer's node, here miner 2.
+    let info_before = get_chain_info(&conf_1);
     info!("------------------------- Stall Validation on Miner 2 -------------------------");
     // Stall block validation submission on the signer connected to miner 2
     // This prevents that signer from validating the next proposed block
@@ -148,18 +154,49 @@ fn signer_waits_for_validation_before_signing() {
     TEST_BROADCAST_PROPOSAL_STALL.set(vec![miner_pk_1.clone()]);
 
     // Mine a new tenure which will issue a block proposal to all signers for its tenure change.
-    miners.signer_test.mine_bitcoin_block();
+    miners
+        .mine_bitcoin_blocks_and_confirm(&sortdb, 1, 30)
+        .expect("Failed to mine a bitcoin block and see the signers follow it");
+    let burn_tip = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
+    assert!(burn_tip.sortition, "Expected miner 1 to win the sortition");
+    let new_tenure_id = burn_tip.consensus_hash;
 
     // Wait for signers to broadcast state machine updates for the new tenure.
-    // This ensures that by the time we unstall the proposal, the signer on
-    // miner 2 will have received enough updates to establish global state.
-    let chain_info = miners.get_peer_info();
-    wait_for_state_machine_update_by_miner_tenure_id(
-        30,
-        &chain_info.pox_consensus,
-        &miners.signer_test.signer_addresses_versions(),
-    )
-    .expect("Timed out waiting for state machine updates from signers");
+    let num_signers = all_signers.len();
+    let signer_versions = miners.signer_test.signer_addresses_versions();
+    wait_for_state_machine_update_by_miner_tenure_id(30, &new_tenure_id, &signer_versions)
+        .expect("Timed out waiting for state machine updates from signers");
+    // The 4 signers on miner 1 satisfy the wait above. The signer on miner 2 rejects the
+    // proposal until its node has processed the burn block, so wait for its update too.
+    let stalled_address = StacksAddress::p2pkh(false, &stalled_signer[0]);
+    let stalled_signer_version: Vec<_> = signer_versions
+        .into_iter()
+        .filter(|(address, _)| *address == stalled_address)
+        .collect();
+    assert_eq!(stalled_signer_version.len(), 1);
+    wait_for_state_machine_update_by_miner_tenure_id(30, &new_tenure_id, &stalled_signer_version)
+        .expect("Timed out waiting for a state machine update from the signer on miner 2");
+    // The signer on miner 2 must also have received the other signers' updates, or it rejects
+    // the proposal for not matching the miner the signers agree on.
+    let reward_cycle = miners.signer_test.get_current_reward_cycle();
+    let mut stalled_signer_db = SignerDb::new(stalled_signer_db_path.unwrap()).unwrap();
+    wait_for(30, || {
+        let updates = stalled_signer_db
+            .get_signer_state_machine_updates(reward_cycle)
+            .map_err(|e| e.to_string())?;
+        let on_new_tenure = updates
+            .values()
+            .filter(|update| {
+                matches!(
+                    update.content.current_miner(),
+                    StateMachineUpdateMinerState::ActiveMiner { tenure_id, .. }
+                        if *tenure_id == new_tenure_id
+                )
+            })
+            .count();
+        Ok(on_new_tenure * 10 >= num_signers * 7)
+    })
+    .expect("Timed out waiting for the signer on miner 2 to receive the other signers' updates");
 
     // Now let the proposal through
     TEST_BROADCAST_PROPOSAL_STALL.set(vec![]);
