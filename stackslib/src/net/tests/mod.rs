@@ -16,6 +16,7 @@
 
 pub mod convergence;
 pub mod download;
+pub mod faults;
 pub mod httpcore;
 pub mod inv;
 pub mod mempool;

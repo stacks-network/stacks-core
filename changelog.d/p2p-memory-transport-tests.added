@@ -1,0 +1,1 @@
+Test peers can now carry p2p traffic over the in-memory transport instead of TCP. In-memory versions of the 15-peer line and ring convergence tests run by default, and new tests cover network partitions and silent link failures.
