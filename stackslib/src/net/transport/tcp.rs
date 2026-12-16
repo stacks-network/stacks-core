@@ -222,7 +222,8 @@ mod test {
         assert!(transport.take_stream(outbound).is_none());
         let mut receiver = transport.take_stream(inbound).unwrap();
 
-        // the sockets are non-blocking, so retry until the bytes get through
+        // the sockets are non-blocking, so wait for the poller to report activity and retry until
+        // the bytes get through
         let msg = b"hello";
         let mut sent = 0;
         let mut received = vec![];
@@ -244,7 +245,7 @@ mod test {
             if received.len() == msg.len() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            poller.poll(100).unwrap();
         }
         assert_eq!(received, msg);
 
