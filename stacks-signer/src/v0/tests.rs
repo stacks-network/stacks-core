@@ -2406,6 +2406,68 @@ mod async_sibling_validation {
     }
 
     #[test]
+    fn a_sibling_from_another_reward_cycle_keeps_barring() {
+        // Sibling A is from a different reward cycle. We cannot use the weights of our signer
+        // set to count its rejections. Thus, we keep the hold on A until its window expires,
+        // even if all of our signer set rejected A.
+        let now = get_epoch_time_secs();
+        let (block_a, block_b, tips) = sibling_fixture(now, false);
+        let hash_a = block_a.header.signer_signature_hash();
+        let hash_b = block_b.header.signer_signature_hash();
+        let mut node = MockNode::new(tips, Duration::ZERO, Duration::from_secs(100_000));
+
+        let mut info_b = BlockInfo::from(proposal_of(&block_b));
+        info_b.valid = Some(true);
+        node.signer.signer_db.insert_block(&info_b).unwrap();
+
+        let mut info_a = BlockInfo::from(proposal_of(&block_a));
+        info_a.reward_cycle = node.signer.reward_cycle.saturating_sub(1);
+        info_a.mark_pre_committed().unwrap();
+        node.signer.signer_db.insert_block(&info_a).unwrap();
+
+        let addr = node.signer.stacks_address.clone();
+        node.signer
+            .signer_db
+            .add_block_rejection_signer_addr(
+                &hash_a,
+                &addr,
+                RejectReasonPrefix::ProblematicTransactions,
+            )
+            .unwrap();
+
+        let signer_pk = StacksPublicKey::from_private(&node.signer.private_key);
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&SignerEvent::SignerMessages {
+                signer_set: u32::try_from(node.signer.reward_cycle % 2).unwrap(),
+                messages: vec![(0, signer_pk, SignerMessage::BlockPreCommit(hash_b.clone()))],
+                received_time: SystemTime::now(),
+            }),
+            &result_tx,
+            1,
+            Some(1),
+        );
+
+        let info_b = node
+            .signer
+            .signer_db
+            .block_lookup(&hash_b)
+            .unwrap()
+            .unwrap();
+        node.shutdown();
+
+        assert!(
+            info_b.signed_self.is_none(),
+            "B must not be signed: A is from a different reward cycle, so our signer set \
+             cannot release the hold on A, got state {}",
+            info_b.state
+        );
+    }
+
+    #[test]
     fn a_sibling_rejected_as_invalid_miner_keeps_barring() {
         // `InvalidMiner` is raised at intake and never stored: the rejecting signer will judge
         // the block afresh once it has an active miner, and may well accept it. Its weight is
@@ -3518,6 +3580,7 @@ mod pre_commit_exclusivity {
         SiblingCommitment {
             signer_signature_hash: Sha512Trunc256Sum([0xab; 32]),
             consensus_hash: ConsensusHash([0xcd; 20]),
+            reward_cycle: 0,
             signed_self,
             committed_at,
             last_endorsed: signed_self.unwrap_or_default(),

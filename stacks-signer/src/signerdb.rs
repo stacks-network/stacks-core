@@ -2298,7 +2298,7 @@ impl SignerDb {
         // `approved_time`, so the second clause is redundant -- but
         // it is named anyway to make the OR explicit.
         let query = "SELECT b.signer_signature_hash, b.consensus_hash, b.signed_self,
-                b.approved_time AS committed_at,
+                b.reward_cycle, b.approved_time AS committed_at,
                 MAX(COALESCE(b.signed_self, 0), COALESCE(b.signed_group, 0)) AS last_endorsed,
                 st.superseded_by_consensus_hash, st.superseded_by_burn_block_hash
             FROM blocks b
@@ -3386,6 +3386,9 @@ pub struct SiblingCommitment {
     pub signer_signature_hash: Sha512Trunc256Sum,
     /// The consensus hash of the sibling's tenure
     pub consensus_hash: ConsensusHash,
+    /// The reward cycle whose signer set the sibling was proposed to. A rival in another
+    /// tenure can belong to a different reward cycle than the proposal.
+    pub reward_cycle: u64,
     /// The time (epoch seconds) at which we placed our own signature on it, if we ever did.
     /// A signed sibling bars a pre-commit permanently; one we only pre-committed to bars it
     /// for a window.
@@ -3419,6 +3422,7 @@ impl FromRow<SiblingCommitment> for SiblingCommitment {
         Ok(SiblingCommitment {
             signer_signature_hash: Sha512Trunc256Sum::from_column(row, "signer_signature_hash")?,
             consensus_hash: ConsensusHash::from_column(row, "consensus_hash")?,
+            reward_cycle: u64::from_column(row, "reward_cycle")?,
             signed_self: row.get("signed_self")?,
             committed_at: row.get("committed_at")?,
             last_endorsed: u64::from_column(row, "last_endorsed")?,
@@ -5257,6 +5261,7 @@ pub mod tests {
             extend.block.header.signer_signature_hash()
         );
         assert_eq!(pre_committed.consensus_hash, tenure_1);
+        assert_eq!(pre_committed.reward_cycle, extend.reward_cycle);
         assert!(pre_committed.signed_self.is_none());
         assert_eq!(pre_committed.committed_at, extend.approved_time);
         assert_eq!(pre_committed.last_endorsed, 70);

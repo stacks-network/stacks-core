@@ -1499,6 +1499,7 @@ impl Signer {
                 vec![SiblingCommitment {
                     signer_signature_hash: block.header.signer_signature_hash(),
                     consensus_hash: block.header.consensus_hash.clone(),
+                    reward_cycle: self.reward_cycle,
                     signed_self: Some(get_epoch_time_secs()),
                     committed_at: Some(get_epoch_time_secs()),
                     last_endorsed: get_epoch_time_secs(),
@@ -1592,6 +1593,11 @@ impl Signer {
     /// self-defeating: the bar itself answers with a transient `NoSignerConsensus`, so in the
     /// split this exists to govern, the barred signers' own hold messages would release it.
     fn sibling_was_abandoned(&self, sibling: &SiblingCommitment) -> bool {
+        // We count rejections with the weights of our signer set. These weights are not
+        // correct for a sibling from a different reward cycle, so keep the hold until it expires.
+        if sibling.reward_cycle != self.reward_cycle {
+            return false;
+        }
         let Ok(rejections) = self
             .signer_db
             .get_block_rejection_signer_addrs(&sibling.signer_signature_hash)
