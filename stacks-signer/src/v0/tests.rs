@@ -4495,6 +4495,43 @@ mod global_state_deferral {
         (node, peer_key)
     }
 
+    /// A new signer instance publishes the state it starts in unless that is the state it last
+    /// published, and does so once. Otherwise a signer replaced after its node moved to a new
+    /// burn block stays silent until the next one, while its peers count its old view.
+    #[test]
+    fn initial_state_is_announced_once_unless_already_published() {
+        let burn_block = ConsensusHash([1; 20]);
+        let previous_burn_block = ConsensusHash([0; 20]);
+        let mut node = MockNode::new(vec![], Duration::from_secs(100_000), Duration::ZERO);
+        let version = node.signer.test_get_signer_protocol_version();
+        let initial_state = LocalStateMachine::Initialized(local_view(&burn_block));
+        let initial_update = initial_state
+            .try_into_update_message_with_version(version)
+            .unwrap();
+        let stale_update = LocalStateMachine::Initialized(local_view(&previous_burn_block))
+            .try_into_update_message_with_version(version)
+            .unwrap();
+
+        for (published, must_announce) in [
+            (None, true),
+            (Some(stale_update), true),
+            (Some(initial_update), false),
+        ] {
+            node.signer.published_update_at_start = published;
+            node.signer.initial_state_unannounced = true;
+
+            // Nothing to announce before the state machine is initialized, and the question
+            // stays open until it is
+            node.signer.local_state_machine = LocalStateMachine::Uninitialized;
+            assert!(!node.signer.must_announce_initial_state());
+            assert!(node.signer.initial_state_unannounced);
+
+            node.signer.local_state_machine = initial_state.clone();
+            assert_eq!(node.signer.must_announce_initial_state(), must_announce);
+            assert!(!node.signer.must_announce_initial_state());
+        }
+    }
+
     fn proposal(burn_block: &ConsensusHash) -> BlockProposal {
         let block = tenure_start(
             &StacksPrivateKey::from_seed(&[0, 1]),

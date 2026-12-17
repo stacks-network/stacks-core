@@ -19,7 +19,7 @@ use blockstack_lib::chainstate::stacks::boot::NakamotoSignerEntry;
 use stacks_common::types::chainstate::{StacksAddress, StacksPublicKey};
 
 /// A reward set parsed into relevant structures
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignerEntries {
     /// The signer addresses mapped to signer ID
     pub signer_addr_to_id: HashMap<StacksAddress, u32>,
