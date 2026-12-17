@@ -32,7 +32,7 @@ tikv-jemallocator = {workspace = true}
 
 [dev-dependencies]
 warp = { version = "0.4.3", default-features = false, features = ["server"] }
-tokio = "1.15"
+tokio = "1.54.1"
 reqwest = {workspace = true}
 clarity = { path = "../clarity", features = ["default", "testing"]}
 stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
@@ -45,7 +45,7 @@ tracing-subscriber = { workspace = true }
 mutants = { workspace = true }
 tiny_http = { workspace = true }
 tempfile = { workspace = true, features = ["default"] }
-mockito = "1.5"
+mockito = "1.7.2"
 serial_test = "4.0.1"
 pinny = { workspace = true }
 madhouse = { workspace = true }
