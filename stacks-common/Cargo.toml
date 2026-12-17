@@ -41,6 +41,7 @@ sha3 = { version = "0.10.1", default-features = false }
 slog = { workspace = true }
 slog-term = { version = "2.6.0", default-features = false }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 # RustCrypto elliptic curve crates
 p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa"] }

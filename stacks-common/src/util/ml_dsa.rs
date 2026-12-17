@@ -22,8 +22,11 @@
 
 use std::io::{Read, Write};
 
-use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa44, Signature, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa44, Seed, Signature, VerifyingKey};
 use sha2::{Digest, Sha512_256};
+use zeroize::Zeroize as _;
+#[cfg(feature = "rand")]
+use zeroize::Zeroizing;
 
 use crate::codec::{read_next, write_next, Error as CodecError, StacksMessageCodec};
 use crate::util::hash::Sha512Trunc256Sum;
@@ -111,8 +114,9 @@ impl MlDsa44PublicKey {
 }
 
 /// An ML-DSA-44 private key, derived from a 32-byte seed (FIPS 204 `ML-DSA.KeyGen_internal`).
-/// The seed is not kept: whoever holds the seed holds the key. The key material is zeroized on
-/// drop, and `Debug` does not print it.
+/// The seed is not kept: whoever holds the seed holds the key. The expanded key this holds is
+/// zeroized when it is dropped (copies a move leaves on the stack are not), the seed copies made
+/// here are zeroized before returning, and `Debug` does not print the key.
 #[derive(Debug, Clone)]
 pub struct MlDsa44PrivateKey {
     key: ExpandedSigningKey<MlDsa44>,
@@ -121,9 +125,10 @@ pub struct MlDsa44PrivateKey {
 impl MlDsa44PrivateKey {
     /// Derive the private key from its seed.
     pub fn from_seed(seed: &[u8; ML_DSA_SEED_LENGTH]) -> MlDsa44PrivateKey {
-        MlDsa44PrivateKey {
-            key: ExpandedSigningKey::from_seed(&(*seed).into()),
-        }
+        let mut xi: Seed = (*seed).into();
+        let key = ExpandedSigningKey::from_seed(&xi);
+        xi.zeroize();
+        MlDsa44PrivateKey { key }
     }
 
     /// Derive the private key from a seed given as a byte slice, which must be 32 bytes long.
@@ -138,8 +143,8 @@ impl MlDsa44PrivateKey {
     #[cfg(feature = "rand")]
     pub fn random() -> MlDsa44PrivateKey {
         use rand::RngCore as _;
-        let mut seed = [0u8; ML_DSA_SEED_LENGTH];
-        rand::thread_rng().fill_bytes(&mut seed);
+        let mut seed = Zeroizing::new([0u8; ML_DSA_SEED_LENGTH]);
+        rand::thread_rng().fill_bytes(seed.as_mut());
         MlDsa44PrivateKey::from_seed(&seed)
     }
 

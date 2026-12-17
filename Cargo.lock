@@ -3844,6 +3844,7 @@ dependencies = [
  "slog-term",
  "thiserror",
  "winapi 0.3.9",
+ "zeroize",
 ]
 
 [[package]]
