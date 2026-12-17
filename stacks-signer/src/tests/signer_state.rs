@@ -1319,6 +1319,7 @@ fn check_miner_inactivity_timeout() {
             consensus_hash: last_sortition.consensus_hash.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([1; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
         TenureForkingInfo {
@@ -1329,6 +1330,7 @@ fn check_miner_inactivity_timeout() {
             consensus_hash: cur_sortition.parent_tenure_id.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([2; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
     ];

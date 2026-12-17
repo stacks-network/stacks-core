@@ -39,7 +39,7 @@ use libsigner::v0::messages::{
     BlockAccepted, BlockRejection, BlockResponse, MessageSlotID, MockProposal, MockSignature,
     RejectReason, RejectReasonPrefix, SignerMessage, StateMachineUpdate,
 };
-use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState};
+use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState, SignerStateMachine};
 use libsigner::{BlockProposal, RPCError, SignerEvent, SignerSession};
 use stacks_common::types::chainstate::{ConsensusHash, StacksAddress, StacksPublicKey};
 use stacks_common::util::get_epoch_time_secs;
@@ -72,6 +72,46 @@ pub const DEFAULT_GLOBAL_STATE_DEFER_TIMEOUT: Duration = Duration::from_secs(30)
 /// Upper bound on proposals held back for the global signer state. Anything beyond it is
 /// evaluated immediately, so a flood of proposals cannot grow the queue.
 const MAX_DEFERRED_PROPOSALS: usize = 16;
+
+/// A block proposal held back until the global signer state forms.
+#[derive(Debug, Clone)]
+pub(crate) struct DeferredProposal {
+    /// The proposal as it arrived.
+    pub(crate) proposal: BlockProposal,
+    /// When the proposal arrived, for timing how long it has waited.
+    pub(crate) first_seen: Instant,
+    /// When the proposal arrived, in epoch seconds. Recorded as the time the block was first
+    /// received once the proposal is judged (see [`BlockInfo::first_received_time`]).
+    pub(crate) first_received: u64,
+}
+
+/// How a block that may not be signed is answered at signing time.
+enum SigningRefusal {
+    /// With this rejection.
+    Rejected(Box<BlockRejection>),
+    /// Not at all: the signer set already signed the block, so it needs neither a signature
+    /// nor a rejection from us (see `Signer::refuse_block_outside_signable_tenure`).
+    Unanswered,
+}
+
+impl SigningRefusal {
+    fn rejected(rejection: BlockRejection) -> Self {
+        Self::Rejected(Box::new(rejection))
+    }
+}
+
+/// How a block proposal reaches intake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProposalIntake {
+    /// It has just arrived, and may be held back for the global signer state.
+    Arrival,
+    /// It is being judged after waiting for the global signer state since `first_received`
+    /// (epoch seconds), and cannot be held back a second time.
+    Deferred {
+        /// When the proposal arrived, in epoch seconds.
+        first_received: u64,
+    },
+}
 
 /// A global variable that can be used to make signers repeat their proposal
 /// response if their public key is in the provided list
@@ -148,9 +188,9 @@ pub struct Signer {
     /// The signer's global state evaluator
     pub global_state_evaluator: GlobalStateEvaluator,
     /// Block proposals held back because the global signer state had not formed when they
-    /// arrived, each with the time it was first seen. Evaluated as soon as the state forms, or
-    /// regardless once `global_state_defer_timeout` has passed.
-    pub(crate) deferred_proposals: Vec<(BlockProposal, Instant)>,
+    /// arrived. Evaluated as soon as the state forms, or regardless once
+    /// `global_state_defer_timeout` has passed.
+    pub(crate) deferred_proposals: Vec<DeferredProposal>,
     /// Throttles duplicate pre-commit evaluations without losing a later retry.
     pre_commit_throttle: PreCommitThrottle,
     /// How long a proposal may wait in `deferred_proposals` for the global signer state
@@ -1856,9 +1896,18 @@ impl Signer {
         // may have signed a block that this one would reorg). Re-run the chainstate checks
         // before putting a signature over the block, and respond with a rejection if they no
         // longer pass, just as the block validation response handler does.
-        if let Some(block_rejection) =
-            self.check_block_against_signer_db_state(stacks_client, &block_info.block)
-        {
+        //
+        // A block the signer set has already signed is left alone if its tenure is no longer
+        // one we sign in: see `SigningRefusal::Unanswered`.
+        let refusal = self.check_block_against_signer_db_state(stacks_client, &block_info);
+        if matches!(refusal, Some(SigningRefusal::Unanswered)) {
+            return;
+        }
+        if let Some(SigningRefusal::Rejected(block_rejection)) = refusal {
+            let block_rejection = *block_rejection;
+            if self.hold_validated_block_for_miner_view(&mut block_info, &block_rejection) {
+                return;
+            }
             warn!(
                 "{self}: Reached the pre-commit threshold for a block, but it no longer passes the chainstate checks. Rejecting.";
                 "signer_signature_hash" => %block_hash,
@@ -2130,7 +2179,8 @@ impl Signer {
         }
         // This also covers a block the group already signed without us: our late
         // acceptance is the visible response a late signer owes, and it still has to
-        // earn its way through the checks below.
+        // earn its way through the checks below. If its tenure is no longer one we sign
+        // in, it gets no response at all.
         info!(
             "{self}: received a block proposal for a block we validated but have not signed. Re-evaluating the pre-commit.";
             "signer_signature_hash" => %signer_signature_hash,
@@ -2140,6 +2190,19 @@ impl Signer {
             "consensus_hash" => %block_info.block.header.consensus_hash,
             "state" => %block_info.state
         );
+        // The cached verdict says the block was valid when it was first proposed, not that its
+        // tenure is still one we sign in, so the tenure is checked again before signing --
+        // before the activity credit below, which a refused re-send does not earn. As
+        // at intake, the rejection is sent and not stored. For a block the signer set has
+        // already signed, it is not sent either.
+        match self.refuse_block_outside_signable_tenure(block_info) {
+            None => {}
+            Some(SigningRefusal::Unanswered) => return,
+            Some(SigningRefusal::Rejected(block_rejection)) => {
+                self.send_block_response(&block_info.block, (*block_rejection).into());
+                return;
+            }
+        }
         // A rebroadcast is miner activity: the miner is re-sending a block we found valid, which
         // is the opposite of the inactivity the miner-liveness fallback exists to detect. This is
         // the one place a rebroadcast of such a block is observed as one, so it is credited here
@@ -2289,8 +2352,8 @@ impl Signer {
             return false;
         }
         let signer_signature_hash = block_proposal.block.header.signer_signature_hash();
-        if self.deferred_proposals.iter().any(|(proposal, _)| {
-            proposal.block.header.signer_signature_hash() == signer_signature_hash
+        if self.deferred_proposals.iter().any(|deferred| {
+            deferred.proposal.block.header.signer_signature_hash() == signer_signature_hash
         }) {
             debug!(
                 "{self}: Block proposal is already waiting for the global signer state";
@@ -2316,8 +2379,11 @@ impl Signer {
             "consensus_hash" => %block_proposal.block.header.consensus_hash,
             "defer_timeout_secs" => self.global_state_defer_timeout.as_secs(),
         );
-        self.deferred_proposals
-            .push((block_proposal.clone(), Instant::now()));
+        self.deferred_proposals.push(DeferredProposal {
+            proposal: block_proposal.clone(),
+            first_seen: Instant::now(),
+            first_received: get_epoch_time_secs(),
+        });
         true
     }
 
@@ -2336,9 +2402,14 @@ impl Signer {
         let timeout = self.global_state_defer_timeout;
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_proposals)
             .into_iter()
-            .partition(|(_, first_seen)| state_formed || first_seen.elapsed() >= timeout);
+            .partition(|deferred| state_formed || deferred.first_seen.elapsed() >= timeout);
         self.deferred_proposals = waiting;
-        for (block_proposal, first_seen) in due {
+        for DeferredProposal {
+            proposal: block_proposal,
+            first_seen,
+            first_received,
+        } in due
+        {
             info!(
                 "{self}: Judging a block proposal that was waiting for the global signer state";
                 "signer_signature_hash" => %block_proposal.block.header.signer_signature_hash(),
@@ -2350,7 +2421,7 @@ impl Signer {
                 stacks_client,
                 sortition_state,
                 &block_proposal,
-                false,
+                ProposalIntake::Deferred { first_received },
             );
         }
     }
@@ -2362,18 +2433,22 @@ impl Signer {
         sortition_state: &mut Option<SortitionsView>,
         block_proposal: &BlockProposal,
     ) {
-        self.handle_block_proposal_inner(stacks_client, sortition_state, block_proposal, true);
+        self.handle_block_proposal_inner(
+            stacks_client,
+            sortition_state,
+            block_proposal,
+            ProposalIntake::Arrival,
+        );
     }
 
-    /// The body of [`Self::handle_block_proposal`]. `allow_defer` is false when re-judging a
-    /// proposal that already waited for the global signer state, so that it cannot be held
-    /// back a second time.
+    /// The body of [`Self::handle_block_proposal`]. `intake` says whether the proposal has
+    /// just arrived or already waited for the global signer state (see [`ProposalIntake`]).
     fn handle_block_proposal_inner(
         &mut self,
         stacks_client: &StacksClient,
         sortition_state: &mut Option<SortitionsView>,
         block_proposal: &BlockProposal,
-        allow_defer: bool,
+        intake: ProposalIntake,
     ) {
         debug!("{self}: Received a block proposal: {block_proposal:?}");
         if block_proposal.reward_cycle != self.reward_cycle {
@@ -2493,9 +2568,15 @@ impl Signer {
 
         // Checked after the cheap, final verdicts above, so that a proposal that is refused
         // anyway is never held back.
-        if allow_defer && self.defer_until_global_state(block_proposal) {
-            return;
-        }
+        let waited_since = match intake {
+            ProposalIntake::Arrival => {
+                if self.defer_until_global_state(block_proposal) {
+                    return;
+                }
+                None
+            }
+            ProposalIntake::Deferred { first_received } => Some(first_received),
+        };
 
         let pending_responses = if prior_block_info.is_some() {
             PendingBlockResponses::empty()
@@ -2522,6 +2603,20 @@ impl Signer {
         crate::monitoring::actions::increment_block_proposals_received();
         // Creating a new proposal will overwrite any prior proposal info on the block if it exists, e.g. validity, signed_timestamps, etc.
         let mut block_info = BlockInfo::from(block_proposal.clone());
+        // Except when we first received it: a re-proposal is a retry of the same block, and the
+        // time the parent-tenure exception allows a block to complete counts from first receipt
+        // (see `check_block_tenure_is_signable`). Losing it here would let retries extend it.
+        // `proposed_time` itself still records this proposal, as tenure timing expects.
+        //
+        // A proposal that waited for the global signer state has no row yet, so the time it
+        // arrived is carried with it instead: the wait must not extend that time either.
+        //
+        // A proposal refused below is not stored, so it leaves no time to keep: if the block
+        // is proposed again and taken in, the time counts from then.
+        block_info.first_proposed_time = prior_block_info
+            .as_ref()
+            .map(BlockInfo::first_received_time)
+            .or(waited_since);
 
         // Get sortition view if we don't have it
         if sortition_state.is_none() {
@@ -2728,8 +2823,9 @@ impl Signer {
     fn check_block_against_signer_db_state(
         &mut self,
         stacks_client: &StacksClient,
-        proposed_block: &NakamotoBlock,
-    ) -> Option<BlockRejection> {
+        block_info: &BlockInfo,
+    ) -> Option<SigningRefusal> {
+        let proposed_block = &block_info.block;
         let signer_signature_hash = proposed_block.header.signer_signature_hash();
         // Re-check the retirement gate here as well as at proposal intake: a block
         // submitted to the node's validator before a sortition landed in the next
@@ -2742,13 +2838,30 @@ impl Signer {
                 "signer_signature_hash" => %signer_signature_hash,
                 "block_id" => %proposed_block.block_id(),
             );
-            return Some(
-                self.create_block_rejection(RejectReason::RewardCycleRetired, proposed_block),
-            );
+            return Some(SigningRefusal::rejected(self.create_block_rejection(
+                RejectReason::RewardCycleRetired,
+                proposed_block,
+            )));
         }
         if let Some(rejection) = self.check_block_not_in_superseded_tenure(proposed_block) {
-            return Some(rejection);
+            return Some(SigningRefusal::rejected(rejection));
         }
+        if let Some(refusal) = self.refuse_block_outside_signable_tenure(block_info) {
+            return Some(refusal);
+        }
+        self.check_block_against_tenure_tips(stacks_client, proposed_block)
+            .map(SigningRefusal::rejected)
+    }
+
+    /// The part of [`Signer::check_block_against_signer_db_state`] that compares the block
+    /// with what the node and the signer db hold: its burn view must be live, and it must
+    /// extend the latest block of its tenure (or, for a tenure change, of its parent tenure).
+    fn check_block_against_tenure_tips(
+        &mut self,
+        stacks_client: &StacksClient,
+        proposed_block: &NakamotoBlock,
+    ) -> Option<BlockRejection> {
+        let signer_signature_hash = proposed_block.header.signer_signature_hash();
         if let Some(rejection) = self.check_block_burn_view_is_live(stacks_client, proposed_block) {
             return Some(rejection);
         }
@@ -2890,6 +3003,286 @@ impl Signer {
         }
     }
 
+    /// The miner state a block's tenure is checked against before signing: the one proposal
+    /// intake uses. That is the signer set's agreed view once global signer state is active,
+    /// and our own view before that. Using our own view throughout would have a signer that
+    /// lags the set refuse blocks the set is signing.
+    ///
+    /// The agreed view is not used while our own view, at the same burn block, names a
+    /// different active tenure (see [`Signer::local_view_contradicts`]).
+    ///
+    /// Fails with the rejection reason to give when there is no such view.
+    fn miner_state_for_signing(&mut self) -> Result<MinerState, RejectReason> {
+        let Some(state_version) = self.determine_active_signer_protocol_version() else {
+            return Err(RejectReason::NoSignerConsensus);
+        };
+        if state_version.uses_global_state() {
+            let global_state = self
+                .global_state_evaluator
+                .determine_global_state()
+                .ok_or(RejectReason::NoSignerConsensus)?;
+            if self.local_view_contradicts(&global_state) {
+                return Err(RejectReason::NoSignerConsensus);
+            }
+            return Ok(global_state.current_miner);
+        }
+        match &self.local_state_machine {
+            // While a burn block update is pending, the view it will replace still stands.
+            LocalStateMachine::Initialized(state_machine)
+            | LocalStateMachine::Pending {
+                prior: state_machine,
+                ..
+            } => Ok(state_machine.current_miner.clone()),
+            LocalStateMachine::Uninitialized => Err(RejectReason::NoSortitionView),
+        }
+    }
+
+    /// Whether our own view, at the agreed view's burn block, names a different active tenure.
+    ///
+    /// We count our own state machine update as soon as we make it, but other signers' only as
+    /// they arrive, so our agreed view can trail our own. When an inactivity timeout moves the
+    /// set from a miner to the prior one, every signer switches at about the same moment, and
+    /// for that moment each still sees the timed-out miner as agreed, although no signer
+    /// follows that miner any more. A signature then would commit us to a tenure we have left.
+    /// So we sign against the agreed view only where our own view does not contradict it. A
+    /// signer that has not switched may still sign there; having signed, it does not time that
+    /// tenure out, so a block can only reach the signing threshold if the signers that signed
+    /// it keep following its tenure.
+    ///
+    /// A view at a different burn block is behind or ahead of the set rather than in
+    /// disagreement with it, so the agreed view is used as is. A disagreement at the same burn
+    /// block ends when the other signers' updates arrive, or when we adopt the agreed view
+    /// (`capitulate_miner_view_timeout`). Until then we sign nothing, which costs our own
+    /// participation but never the set's safety.
+    fn local_view_contradicts(&self, agreed: &SignerStateMachine) -> bool {
+        let (LocalStateMachine::Initialized(local)
+        | LocalStateMachine::Pending { prior: local, .. }) = &self.local_state_machine
+        else {
+            return false;
+        };
+        // An agreed view without an active miner signs nothing, so it needs no check.
+        let Some(agreed_tenure_id) = active_tenure_id(&agreed.current_miner) else {
+            return false;
+        };
+        let local_tenure_id = active_tenure_id(&local.current_miner);
+        let contradicts =
+            local.burn_block == agreed.burn_block && local_tenure_id != Some(agreed_tenure_id);
+        if contradicts {
+            warn!(
+                "{self}: Our own miner view contradicts the signer set's agreed view at the same burn block. Not signing against the agreed view until they agree.";
+                "burn_block" => %agreed.burn_block,
+                "local_active_tenure_id" => ?local_tenure_id,
+                "agreed_active_tenure_id" => %agreed_tenure_id,
+            );
+        }
+        contradicts
+    }
+
+    /// Refuse a block whose tenure we may no longer sign in.
+    ///
+    /// The proposal-time checks hold a block to the active miner's tenure, but a signature can
+    /// be reached long after them: on a late validation response, when the pre-commit
+    /// threshold is met, or on a re-proposal of a block we already validated. The active miner
+    /// may have changed in between, so the tenure is checked again here, against the view
+    /// intake uses (see [`Signer::miner_state_for_signing`]).
+    ///
+    /// A block of the active miner's tenure passes. So does a block that was in flight across
+    /// a tenure boundary: a block of the tenure the active miner builds on, for as long as no
+    /// block of the active miner's tenure carries a signature, ours or the set's, and for at
+    /// most `tenure_last_block_proposal_timeout` after we first took the block in. The last
+    /// block of a tenure is routinely still being signed when the next tenure becomes active,
+    /// and refusing it would delay the next tenure's first block.
+    /// Once the active miner's tenure has a signed block it has started from some parent, and
+    /// this check no longer lets the tenure before it grow while that miner stays active.
+    /// The deadline counts from when we first took the block in for validation (see
+    /// [`BlockInfo::first_received_time`]), which a re-proposal does not reset, so a block
+    /// held back unsigned cannot be kept signable by proposing it again. A proposal we
+    /// refused at intake does not start it: we keep nothing of such a block, so a later
+    /// proposal of it is the first we take in.
+    ///
+    /// Without an agreed active miner, reject transiently so the block can be reconsidered
+    /// on re-proposal once agreement returns. Local transition state does not override the
+    /// signer set's view.
+    ///
+    /// Missing miner views preserve the validated block for re-proposal. Other refusals may
+    /// be stored by callers, so their reasons must also remain reconsiderable.
+    ///
+    /// A refusal is not to be broadcast for a block the signer set has already signed, so
+    /// this is called through [`Signer::refuse_block_outside_signable_tenure`].
+    fn check_block_tenure_is_signable(&mut self, block_info: &BlockInfo) -> Option<BlockRejection> {
+        let proposed_block = &block_info.block;
+        let signer_signature_hash = proposed_block.header.signer_signature_hash();
+        let block_tenure_id = &proposed_block.header.consensus_hash;
+        let miner_state = match self.miner_state_for_signing() {
+            Ok(miner_state) => miner_state,
+            Err(reject_reason) => {
+                warn!(
+                    "{self}: No miner view available for the signing-time tenure check. Rejecting.";
+                    "signer_signature_hash" => %signer_signature_hash,
+                    "block_height" => proposed_block.header.chain_length,
+                    "block_consensus_hash" => %block_tenure_id,
+                    "reject_reason" => %reject_reason,
+                );
+                return Some(self.create_block_rejection(reject_reason, proposed_block));
+            }
+        };
+        let MinerState::ActiveMiner {
+            tenure_id,
+            parent_tenure_id,
+            ..
+        } = miner_state
+        else {
+            warn!(
+                "{self}: No valid active miner in the signing-time miner view. Rejecting.";
+                "signer_signature_hash" => %signer_signature_hash,
+                "block_height" => proposed_block.header.chain_length,
+                "block_consensus_hash" => %block_tenure_id,
+                "reject_reason" => %RejectReason::NoSortitionView,
+            );
+            return Some(
+                self.create_block_rejection(RejectReason::NoSortitionView, proposed_block),
+            );
+        };
+
+        // A proposal from the active miner's tenure passes this check.
+        if block_tenure_id == &tenure_id {
+            return None;
+        }
+        let tenure_mismatch = RejectReason::ConsensusHashMismatch {
+            actual: block_tenure_id.clone(),
+            expected: tenure_id.clone(),
+        };
+        if block_tenure_id != &parent_tenure_id {
+            warn!(
+                "{self}: Block belongs to neither the active tenure nor its parent tenure. Rejecting.";
+                "signer_signature_hash" => %signer_signature_hash,
+                "block_height" => proposed_block.header.chain_length,
+                "block_consensus_hash" => %block_tenure_id,
+                "active_tenure_id" => %tenure_id,
+                "parent_tenure_id" => %parent_tenure_id,
+                "reject_reason" => %tenure_mismatch,
+            );
+            return Some(self.create_block_rejection(tenure_mismatch, proposed_block));
+        }
+
+        let active_tenure_has_signed_block =
+            match self.signer_db.has_signed_block_in_tenure(&tenure_id) {
+                Ok(has_signed_block) => has_signed_block,
+                Err(e) => {
+                    warn!("{self}: Failed to check for signed blocks of the active tenure: {e}";
+                        "signer_signature_hash" => %signer_signature_hash,
+                        "block_id" => %proposed_block.block_id()
+                    );
+                    return Some(self.create_block_rejection(
+                        RejectReason::ConnectivityIssues(
+                            "failed to check block against signer db".into(),
+                        ),
+                        proposed_block,
+                    ));
+                }
+            };
+        if active_tenure_has_signed_block {
+            warn!(
+                "{self}: Parent-tenure block cannot be signed after the active tenure has a signed block. Rejecting.";
+                "signer_signature_hash" => %signer_signature_hash,
+                "block_height" => proposed_block.header.chain_length,
+                "block_consensus_hash" => %block_tenure_id,
+                "active_tenure_id" => %tenure_id,
+                "parent_tenure_id" => %parent_tenure_id,
+                "reject_reason" => %tenure_mismatch,
+            );
+            return Some(self.create_block_rejection(tenure_mismatch, proposed_block));
+        }
+
+        let completion_timeout = self.proposal_config.tenure_last_block_proposal_timeout;
+        let completion_deadline = block_info
+            .first_received_time()
+            .saturating_add(completion_timeout.as_secs());
+        if completion_deadline <= get_epoch_time_secs() {
+            warn!(
+                "{self}: Parent-tenure block was first received too long ago to complete across the tenure change. Rejecting.";
+                "signer_signature_hash" => %signer_signature_hash,
+                "block_height" => proposed_block.header.chain_length,
+                "block_consensus_hash" => %block_tenure_id,
+                "active_tenure_id" => %tenure_id,
+                "first_received" => block_info.first_received_time(),
+                "tenure_last_block_proposal_timeout_secs" => completion_timeout.as_secs(),
+                "reject_reason" => %tenure_mismatch,
+            );
+            return Some(self.create_block_rejection(tenure_mismatch, proposed_block));
+        }
+
+        info!(
+            "{self}: Active tenure has no signed block yet. Allowing its parent tenure's block to complete.";
+            "signer_signature_hash" => %signer_signature_hash,
+            "block_height" => proposed_block.header.chain_length,
+            "block_consensus_hash" => %block_tenure_id,
+            "active_tenure_id" => %tenure_id,
+        );
+        None
+    }
+
+    /// Check a block's tenure before signing (see [`Signer::check_block_tenure_is_signable`])
+    /// and say how to answer a refusal.
+    ///
+    /// A block the signer set has already signed without us gets neither a signature nor a
+    /// rejection ([`SigningRefusal::Unanswered`]), and callers return without recording a
+    /// verdict of ours. The signature is refused like any other outside the signable tenure.
+    /// The rejection would be noise: the block is on its way to the node whatever we do, and
+    /// the usual cause is nothing worse than our being slow at a tenure boundary, with the
+    /// next tenure already built on this block by the time our validation or the pre-commit
+    /// threshold comes in. Sending it would also tally our own vote against a block the set
+    /// accepted, and storing it would mark that block invalid in our records.
+    /// [`Signer::reject_until_sibling_hold_lapses`] stays silent about a group-signed block
+    /// for the same reasons.
+    ///
+    /// This holds whatever the refusal is, including a missing miner view.
+    fn refuse_block_outside_signable_tenure(
+        &mut self,
+        block_info: &BlockInfo,
+    ) -> Option<SigningRefusal> {
+        let rejection = self.check_block_tenure_is_signable(block_info)?;
+        if block_info.signed_group.is_none() {
+            return Some(SigningRefusal::rejected(rejection));
+        }
+        info!(
+            "{self}: The signer set already signed a block whose tenure we no longer sign in. Neither signing nor rejecting it.";
+            "signer_signature_hash" => %block_info.block.header.signer_signature_hash(),
+            "block_height" => block_info.block.header.chain_length,
+            "block_consensus_hash" => %block_info.block.header.consensus_hash,
+            "state" => %block_info.state,
+            "withheld_reject_reason" => %rejection.response_data.reject_reason,
+        );
+        Some(SigningRefusal::Unanswered)
+    }
+
+    /// Handle a transient miner-view refusal for a block the node validated.
+    ///
+    /// For NoSignerConsensus or NoSortitionView, preserve the successful
+    /// validation, send the rejection, and return true. Return false for
+    /// other rejection reasons.
+    ///
+    /// Preserving validation lets a re-proposal retry signing-time checks
+    /// instead of going through fresh proposal intake.
+    fn hold_validated_block_for_miner_view(
+        &mut self,
+        block_info: &mut BlockInfo,
+        rejection: &BlockRejection,
+    ) -> bool {
+        if !matches!(
+            rejection.response_data.reject_reason,
+            RejectReason::NoSignerConsensus | RejectReason::NoSortitionView
+        ) {
+            return false;
+        }
+        block_info.valid = Some(true);
+        self.signer_db
+            .insert_block(block_info)
+            .unwrap_or_else(|e| self.handle_insert_block_error(e));
+        self.send_block_response(&block_info.block, rejection.clone().into());
+        true
+    }
+
     /// Handle the block validate ok response
     fn handle_block_validate_ok(
         &mut self,
@@ -2939,9 +3332,21 @@ impl Signer {
             return;
         }
 
-        if let Some(block_rejection) =
-            self.check_block_against_signer_db_state(stacks_client, &block_info.block)
-        {
+        let refusal = self.check_block_against_signer_db_state(stacks_client, &block_info);
+        if matches!(refusal, Some(SigningRefusal::Unanswered)) {
+            // Keep the node's verdict, as `hold_validated_block_for_miner_view` does, so that
+            // a re-proposal is answered from it instead of being validated again.
+            block_info.valid = Some(true);
+            self.signer_db
+                .insert_block(&block_info)
+                .unwrap_or_else(|e| self.handle_insert_block_error(e));
+            return;
+        }
+        if let Some(SigningRefusal::Rejected(block_rejection)) = refusal {
+            let block_rejection = *block_rejection;
+            if self.hold_validated_block_for_miner_view(&mut block_info, &block_rejection) {
+                return;
+            }
             // The signer db state has changed. We no longer view this block as valid. Override the validation response.
             // Record the reason like the other rejection paths do: a `ConnectivityIssues`
             // from a failed lookup must stay reconsiderable on re-proposal.
@@ -3949,6 +4354,14 @@ pub(crate) fn sibling_bars(
         || sibling
             .committed_at
             .is_some_and(|committed_at| committed_at > exclusivity_cutoff)
+}
+
+/// The tenure of the active miner `miner_state` names, if it names one.
+fn active_tenure_id(miner_state: &MinerState) -> Option<&ConsensusHash> {
+    match miner_state {
+        MinerState::ActiveMiner { tenure_id, .. } => Some(tenure_id),
+        MinerState::NoValidMiner => None,
+    }
 }
 
 /// Whether a rejection carrying `prefix` will stick, so that the weight behind it can never
