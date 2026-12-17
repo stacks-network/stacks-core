@@ -32,6 +32,7 @@ chrono = { workspace = true }
 curve25519-dalek = { version = "5.1.0", default-features = false, features = ["serde"] }
 ed25519-dalek = { workspace = true }
 hashbrown = { workspace = true }
+ml-dsa = { workspace = true }
 ripemd = { workspace = true }
 serde = { workspace = true , features = ["derive"] }
 serde_derive = { workspace = true }
@@ -74,6 +75,7 @@ sha2 = { workspace = true, features = ["asm"] }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+aws-lc-rs = { workspace = true }
 proptest = { workspace = true, features = ["default"] }
 pinny = { workspace = true }
 
