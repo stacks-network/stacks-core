@@ -130,6 +130,7 @@ pub mod pre_commit_exclusivity_liveness;
 pub mod problematic_txs;
 pub mod proposal_replication_void;
 pub mod reorg;
+pub mod reproposal_after_tenure_change;
 pub mod sibling_commitment_exclusivity;
 pub mod signers_consider_consensus_blocks;
 pub mod signers_consider_late_proposals;

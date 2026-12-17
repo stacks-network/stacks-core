@@ -15,10 +15,11 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
 use blockstack_lib::chainstate::stacks::{
@@ -313,6 +314,7 @@ fn setup_reorg_of_prior_sortition(
             consensus_hash: last_sortition.data.consensus_hash,
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([1; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
         TenureForkingInfo {
@@ -323,6 +325,7 @@ fn setup_reorg_of_prior_sortition(
             consensus_hash: cur_sortition.data.parent_tenure_id.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([2; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
     ];
@@ -424,6 +427,7 @@ fn refused_reorg_supersedes_nothing() {
             consensus_hash: empty_tenure_ch.clone(),
             was_sortition: true,
             first_block_mined: None,
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
         // Evaluated second: fails, because it mined a block and we have no local knowledge of
@@ -436,6 +440,7 @@ fn refused_reorg_supersedes_nothing() {
             consensus_hash: last_sortition.data.consensus_hash,
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([1; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
         // The built-upon parent tenure itself: skipped by the check, but the client paginates
@@ -448,6 +453,7 @@ fn refused_reorg_supersedes_nothing() {
             consensus_hash: cur_sortition.data.parent_tenure_id.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([2; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
     ];
@@ -540,6 +546,269 @@ fn reorg_permitted_for_other_sortition_is_rechecked() {
     assert!(
         !h.join().unwrap(),
         "A permit granted to another sortition must not exempt this reorg from the rules"
+    );
+}
+
+/// The fork info with the reorged tenure's entry having, or not having, a first block on the
+/// node's chain, as resolved against a tip at `tip_height` (`None`: a node that does not
+/// report its tip's height).
+fn with_reorged_tenure(
+    forking_info: &[TenureForkingInfo],
+    has_reorged_tenure: bool,
+    tip_height: Option<u64>,
+) -> Vec<TenureForkingInfo> {
+    let mut forking_info = forking_info.to_vec();
+    forking_info[0].first_block_mined = has_reorged_tenure.then_some(StacksBlockId([1; 32]));
+    forking_info[0].stacks_tip_height = tip_height;
+    forking_info
+}
+
+/// How long the cases below wait on the check, or for its next request to the node, before
+/// failing instead of hanging.
+const NODE_EXCHANGE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// Answer one fork info request from the node mock with `forking_info`. Fails if the check
+/// makes no further request, or a different one.
+fn respond_with_fork_info(server: &std::net::TcpListener, forking_info: &[TenureForkingInfo]) {
+    server.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + NODE_EXCHANGE_DEADLINE;
+    let mut stream = loop {
+        match server.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the check made no further request to the node"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("mock node failed to accept: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    let mut request = [0u8; 1024];
+    let _ = stream.read(&mut request).unwrap();
+    let response = format!("HTTP/1.1 200 Ok\n\n{}", serde_json::json!(forking_info));
+    stream.write_all(response.as_bytes()).unwrap();
+    let request = String::from_utf8_lossy(&request);
+    let request = request.lines().next().unwrap_or_default();
+    assert!(
+        request.contains("/v3/tenures/fork_info"),
+        "expected a fork info request, got {request}"
+    );
+}
+
+/// Join the check's thread. Fails if it is still waiting on the node, that is, if it made a
+/// request the case did not expect.
+fn join_check<T>(h: std::thread::JoinHandle<T>) -> T {
+    let deadline = Instant::now() + NODE_EXCHANGE_DEADLINE;
+    while !h.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the check is still waiting on the node: it made a request the case did not expect"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.join().unwrap()
+}
+
+/// Check the parent choice of a sortition that reorgs the prior sortition's tenure T, whose
+/// blocks at `globally_accepted_heights` we recorded as globally accepted. The node reports
+/// whether T has a block on its chain (`has_reorged_tenure`) and the height of the tip it
+/// resolved that against (`tip_height`). The ordinary rules alone refuse this reorg once T
+/// has two globally accepted blocks, and permit it (recording a permit) with one. Returns
+/// the result and whether a permit was recorded for T.
+///
+/// The fork info is the only request the check may make of the node.
+fn overtaken_tenure_case(
+    test_name: &str,
+    globally_accepted_heights: &[u64],
+    has_reorged_tenure: bool,
+    tip_height: Option<u64>,
+) -> (Result<bool, SignerChainstateError>, bool) {
+    let (mut signer_db, cur_sortition, block_info_1, forking_info) =
+        setup_reorg_of_prior_sortition(test_name, 29);
+    let reorged_tenure = block_info_1.block.header.consensus_hash.clone();
+    for height in globally_accepted_heights {
+        let mut block = block_info_1.clone();
+        block.block.header.chain_length = *height;
+        block.mark_globally_accepted().unwrap();
+        signer_db.insert_block(&block).unwrap();
+    }
+    let MockServerClient { server, client, .. } = MockServerClient::new();
+    let h = std::thread::spawn(move || {
+        let result = cur_sortition.data.check_parent_tenure_choice(
+            &mut signer_db,
+            &client,
+            &Duration::from_secs(30),
+        );
+        let superseded = signer_db.is_tenure_superseded(&reorged_tenure).unwrap();
+        (result, superseded)
+    });
+    respond_with_fork_info(
+        &server,
+        &with_reorged_tenure(&forking_info, has_reorged_tenure, tip_height),
+    );
+    join_check(h)
+}
+
+#[test]
+fn reorg_past_a_tenure_the_node_chain_overtook_is_permitted_without_a_permit() {
+    // T's two globally accepted blocks would refuse the reorg, but the node's chain holds none
+    // of them and is already taller. T is skipped, not superseded.
+    let (result, superseded) = overtaken_tenure_case(
+        &format!("{}-two", function_name!()),
+        &[10, 11],
+        false,
+        Some(12),
+    );
+    assert!(
+        result.unwrap(),
+        "the overtaken tenure must not refuse the reorg"
+    );
+    assert!(
+        !superseded,
+        "skipping an overtaken tenure must record no permit"
+    );
+
+    // The same with one globally accepted block: the ordinary rules would permit the reorg and
+    // record a permit, which skipping the tenure does not.
+    let (result, superseded) =
+        overtaken_tenure_case(&format!("{}-one", function_name!()), &[10], false, Some(11));
+    assert!(result.unwrap());
+    assert!(
+        !superseded,
+        "skipping an overtaken tenure must record no permit"
+    );
+}
+
+#[test]
+fn a_tenure_is_not_overtaken_by_a_node_chain_no_taller_than_its_accepted_blocks() {
+    // A node that has not yet processed T's blocks also reports none of them. Its tip is then
+    // not past them, and the ordinary rules apply: two globally accepted blocks refuse.
+    for tip_height in [5, 10, 11] {
+        let (result, superseded) = overtaken_tenure_case(
+            &format!("{}-{tip_height}", function_name!()),
+            &[10, 11],
+            false,
+            Some(tip_height),
+        );
+        assert!(!result.unwrap(), "tip at {tip_height} must not overtake T");
+        assert!(!superseded);
+    }
+    // With one globally accepted block the ordinary rules still permit, and record it.
+    let (result, superseded) =
+        overtaken_tenure_case(&format!("{}-one", function_name!()), &[10], false, Some(10));
+    assert!(result.unwrap());
+    assert!(
+        superseded,
+        "the ordinary rules record the permit they grant"
+    );
+}
+
+#[test]
+fn a_tenure_on_the_node_chain_is_judged_by_the_ordinary_rules() {
+    // The node's chain holds T's blocks, so however tall that chain is, two globally accepted
+    // blocks refuse.
+    let (result, superseded) = overtaken_tenure_case(function_name!(), &[10, 11], true, Some(12));
+    assert!(!result.unwrap());
+    assert!(!superseded);
+}
+
+#[test]
+fn a_tenure_without_globally_accepted_blocks_is_judged_by_the_ordinary_rules() {
+    // Only locally accepted: no globally accepted height to compare, and the ordinary rules
+    // permit the reorg of a tenure without blocks on the node's chain.
+    let (result, superseded) = overtaken_tenure_case(function_name!(), &[], false, Some(12));
+    assert!(result.unwrap());
+    assert!(
+        superseded,
+        "the ordinary rules record the permit they grant"
+    );
+}
+
+#[test]
+fn a_node_that_does_not_report_its_tip_height_does_not_overtake_a_tenure() {
+    // A node built before the fork info carried the tip's height reports no first block for T
+    // either way. Without the height there is nothing to tell an overtaken tenure from one
+    // the node has not processed yet, so the ordinary rules apply.
+    let (result, superseded) = overtaken_tenure_case(function_name!(), &[10, 11], false, None);
+    assert!(
+        !result.unwrap(),
+        "a missing tip height must not establish the exception"
+    );
+    assert!(!superseded);
+}
+
+#[test]
+fn an_overtaken_tenure_stays_overtaken_as_the_chain_grows() {
+    // Once the new winner produces blocks, or the chain moves on to a later tenure, its parent
+    // choice can be checked again (for instance when it becomes the fallback miner). T must
+    // not refuse it then either.
+    let (mut signer_db, cur_sortition, block_info_1, forking_info) =
+        setup_reorg_of_prior_sortition(function_name!(), 29);
+    add_second_globally_accepted_block(&mut signer_db, &block_info_1);
+    let MockServerClient { server, client, .. } = MockServerClient::new();
+    let h = std::thread::spawn(move || {
+        let timing = Duration::from_secs(30);
+        let checks: Vec<bool> = (0..3)
+            .map(|_| {
+                cur_sortition
+                    .data
+                    .check_parent_tenure_choice(&mut signer_db, &client, &timing)
+                    .unwrap()
+            })
+            .collect();
+        let superseded = signer_db
+            .is_tenure_superseded(&block_info_1.block.header.consensus_hash)
+            .unwrap();
+        (checks, superseded)
+    });
+    for tip_height in [12, 15, 40] {
+        respond_with_fork_info(
+            &server,
+            &with_reorged_tenure(&forking_info, false, Some(tip_height)),
+        );
+    }
+    let (checks, superseded) = join_check(h);
+    assert_eq!(checks, vec![true, true, true]);
+    assert!(!superseded);
+}
+
+#[test]
+fn skipping_an_overtaken_tenure_leaves_our_signatures_in_it_as_conflicts() {
+    // We signed a block of T above the node's tip that never reached the group. Skipping T
+    // records no permit, so that signature still counts as a conflict for a proposal at its
+    // height, as the signing-conflict rules expect.
+    let (mut signer_db, cur_sortition, block_info_1, forking_info) =
+        setup_reorg_of_prior_sortition(function_name!(), 29);
+    add_second_globally_accepted_block(&mut signer_db, &block_info_1);
+    let mut outstanding = block_info_1.clone();
+    outstanding.block.header.chain_length = 13;
+    outstanding.mark_locally_accepted(false).unwrap();
+    signer_db.insert_block(&outstanding).unwrap();
+    let MockServerClient { server, client, .. } = MockServerClient::new();
+    let h = std::thread::spawn(move || {
+        let result = cur_sortition
+            .data
+            .check_parent_tenure_choice(&mut signer_db, &client, &Duration::from_secs(30))
+            .unwrap();
+        let conflicts = signer_db
+            .get_signed_conflicts(13, &Sha512Trunc256Sum([0; 32]))
+            .unwrap();
+        (result, conflicts)
+    });
+    respond_with_fork_info(
+        &server,
+        &with_reorged_tenure(&forking_info, false, Some(12)),
+    );
+    let (result, conflicts) = join_check(h);
+    assert!(result);
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].stacks_height, 13);
+    assert!(
+        conflicts[0].superseded_by.is_none(),
+        "no permit may excuse the outstanding signature"
     );
 }
 

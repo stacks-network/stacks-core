@@ -112,6 +112,9 @@ fn reorg_attempts_count_towards_miner_validity() {
         |config| {
             config.block_proposal_timeout = block_proposal_timeout;
             config.reorg_attempts_activity_timeout = reorg_attempts_activity_timeout;
+            // Block N stays in validation well into tenure B, longer than the default window
+            // in which a parent-tenure block may still complete.
+            config.tenure_last_block_proposal_timeout = Duration::from_secs(1800);
         },
         |_| {},
         None,
@@ -4727,7 +4730,12 @@ fn new_tenure_while_validating_previous_scenario() {
     let signer_test: SignerTest<SpawnedSigner> = SignerTest::new_with_config_modifications(
         num_signers,
         vec![(sender_addr, send_amt + send_fee)],
-        |_| {},
+        |config| {
+            // Tenure A's block is held in validation for 30 seconds across the tenure change,
+            // which would exhaust the default window in which a parent-tenure block may still
+            // complete.
+            config.tenure_last_block_proposal_timeout = Duration::from_secs(1800);
+        },
         |_| {},
         None,
         None,

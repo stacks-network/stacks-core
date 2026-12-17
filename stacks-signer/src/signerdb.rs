@@ -214,6 +214,12 @@ pub struct BlockInfo {
     pub valid: Option<bool>,
     /// Time at which the proposal was received by this signer (epoch time in seconds)
     pub proposed_time: u64,
+    /// Time at which this signer first took the block in, when that is earlier than
+    /// `proposed_time` (epoch time in seconds): a later proposal of the same block has since
+    /// replaced `proposed_time`, or the proposal waited before it was recorded. `None` when
+    /// `proposed_time` is that time. Read through [`BlockInfo::first_received_time`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_proposed_time: Option<u64>,
     /// Time at which the proposal was pre-commited to by this signer (epoch time in seconds)
     pub approved_time: Option<u64>,
     /// Time at which the proposal was signed by this signer (epoch time in seconds)
@@ -239,6 +245,7 @@ impl From<BlockProposal> for BlockInfo {
             vote: None,
             valid: None,
             proposed_time: get_epoch_time_secs(),
+            first_proposed_time: None,
             approved_time: None,
             signed_self: None,
             signed_group: None,
@@ -274,6 +281,14 @@ impl BlockInfo {
         self.valid = Some(true);
         self.approved_time.get_or_insert(get_epoch_time_secs());
         self.move_to(BlockState::PreCommitted)
+    }
+
+    /// When this signer first took the block in for validation, however often it has been
+    /// proposed since: the arrival of the first proposal of it that was not refused at
+    /// intake, including any time that proposal then waited for the global signer state.
+    /// A proposal refused at intake is not stored, so it does not count.
+    pub fn first_received_time(&self) -> u64 {
+        self.first_proposed_time.unwrap_or(self.proposed_time)
     }
 
     /// Mark this block as valid and the appropriate timestamps if they aren't already set, and attempt to mark it as locally accepted.

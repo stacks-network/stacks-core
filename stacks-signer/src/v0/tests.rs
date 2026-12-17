@@ -655,7 +655,7 @@ mod async_sibling_validation {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread;
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
     use blockstack_lib::chainstate::stacks::boot::RewardSet;
@@ -692,8 +692,10 @@ mod async_sibling_validation {
     use crate::config::{SignerConfig, SignerConfigMode};
     use crate::runloop::PoxGeometry;
     use crate::signerdb::{BlockInfo, BlockState};
-    use crate::v0::signer::Signer;
-    use crate::v0::signer_state::LocalStateMachine;
+    use crate::v0::signer::{DeferredProposal, Signer};
+    use crate::v0::signer_state::{
+        LocalStateMachine, NewBurnBlock, StateMachineUpdate, SUPPORTED_SIGNER_PROTOCOL_VERSION,
+    };
     use crate::Signer as SignerTrait;
 
     /// Build a tenure-start block for `tenure` with the mandatory tenure-change (idx 0) and
@@ -1002,8 +1004,11 @@ mod async_sibling_validation {
                 stackerdb_timeout: Duration::from_secs(2),
             };
 
-            let signer = <Signer as SignerTrait<SignerMessage>>::new(&client, signer_config);
-            Self {
+            let mut signer = <Signer as SignerTrait<SignerMessage>>::new(&client, signer_config);
+            // A signer with no view of the active miner signs nothing, so start out following
+            // the tenure the fixture blocks are in. Tests about other views replace this.
+            signer.local_state_machine = following_active_miner(FIXTURE_TENURE);
+            let mut node = Self {
                 signer,
                 client,
                 exit,
@@ -1011,7 +1016,39 @@ mod async_sibling_validation {
                 db_path,
                 tips,
                 binary_responses,
+            };
+            if cosigner_weight > 0 {
+                // The cosigner follows the same tenure, so the set agrees on a view.
+                node.set_cosigner_view(&following_active_miner(FIXTURE_TENURE));
             }
+            node
+        }
+
+        /// Record `view` as the state machine update last received from the cosigner. With
+        /// the cosigner holding most of the weight, this is the signer set's agreed view.
+        pub(super) fn set_cosigner_view(&mut self, view: &LocalStateMachine) {
+            let cosigner_pk = StacksPublicKey::from_private(&StacksPrivateKey::from_seed(&[9, 2]));
+            let cosigner_addr = StacksAddress::p2pkh(false, &cosigner_pk);
+            let update = view
+                .try_into_update_message_with_version(SUPPORTED_SIGNER_PROTOCOL_VERSION)
+                .unwrap();
+            assert!(self
+                .signer
+                .global_state_evaluator
+                .insert_update(cosigner_addr, update));
+        }
+
+        /// Forget the state machine update received from the cosigner. With the cosigner
+        /// holding most of the weight, the signer set then has no agreed view.
+        pub(super) fn clear_cosigner_view(&mut self) {
+            let cosigner_pk = StacksPublicKey::from_private(&StacksPrivateKey::from_seed(&[9, 2]));
+            let cosigner_addr = StacksAddress::p2pkh(false, &cosigner_pk);
+            assert!(self
+                .signer
+                .global_state_evaluator
+                .address_updates
+                .remove(&cosigner_addr)
+                .is_some());
         }
 
         /// Stop the mock node and remove the signer db. Called before the caller asserts, so a
@@ -2043,34 +2080,229 @@ mod async_sibling_validation {
     /// This simulates a block of the reorged tenure that was still in
     /// flight when the reorging burn block arrived.
     fn run_superseded_tenure_case(active_miner_tenure: ConsensusHash) -> RecordedOutcome {
-        let (block_a, _block_b, tips) = sibling_fixture(get_epoch_time_secs(), false);
-        let hash_a = block_a.header.signer_signature_hash();
-        let mut node = MockNode::new(tips, Duration::from_secs(100_000), Duration::ZERO);
-        node.signer
-            .signer_db
-            .insert_block(&BlockInfo::from(proposal_of(&block_a)))
-            .unwrap();
-        node.signer
-            .signer_db
-            .mark_tenure_superseded(
-                &block_a.header.consensus_hash,
-                1,
-                &PERMITTING_TENURE,
-                &BurnchainHeaderHash([0xbb; 32]),
-            )
-            .unwrap();
-        node.signer.local_state_machine = LocalStateMachine::Initialized(SignerStateMachine {
-            burn_block: active_miner_tenure.clone(),
+        run_in_flight_tenure_start_case(
+            following_active_miner(active_miner_tenure),
+            SignerDbRecord::ReorgPermitted,
+            FIRST_RECEIVED_NOW,
+        )
+    }
+
+    /// What the signer db holds, besides block A, when A's validation returns.
+    enum SignerDbRecord {
+        /// Nothing else.
+        Nothing,
+        /// A permit for `PERMITTING_TENURE` to reorg block A's tenure.
+        ReorgPermitted,
+        /// A block of this tenure that we signed, below block A's height.
+        SignedBlockIn(ConsensusHash),
+        /// A block of this tenure that we saw the signer set sign, but did not sign ourselves,
+        /// below block A's height.
+        GroupSignedBlockIn(ConsensusHash),
+    }
+
+    /// Whose view of the active miner the signer set agrees on.
+    pub(super) enum SetView {
+        /// Ours: we hold all the weight.
+        Ours,
+        /// A cosigner's, who holds most of the weight and last reported this view. Our own
+        /// pre-commit then does not reach the signing threshold.
+        Cosigner(LocalStateMachine),
+        /// Nobody's: a cosigner holds most of the weight and has reported no view. Our own
+        /// pre-commit does not reach the signing threshold.
+        NoneAgreed,
+    }
+
+    impl SetView {
+        /// A mock node serving `tips` whose signer set agrees on this view.
+        pub(super) fn node(
+            self,
+            tips: Vec<(String, String)>,
+            tenure_last_block_proposal_timeout: Duration,
+        ) -> MockNode {
+            match self {
+                SetView::Ours => {
+                    MockNode::new(tips, tenure_last_block_proposal_timeout, Duration::ZERO)
+                }
+                SetView::Cosigner(cosigner_view) => {
+                    let mut node = MockNode::with_cosigner_weight(
+                        tips,
+                        tenure_last_block_proposal_timeout,
+                        Duration::ZERO,
+                        3,
+                    );
+                    node.set_cosigner_view(&cosigner_view);
+                    node
+                }
+                SetView::NoneAgreed => {
+                    let mut node = MockNode::with_cosigner_weight(
+                        tips,
+                        tenure_last_block_proposal_timeout,
+                        Duration::ZERO,
+                        3,
+                    );
+                    node.clear_cosigner_view();
+                    node
+                }
+            }
+        }
+    }
+
+    /// Record a block of `tenure` that we signed. It sits below the fixture blocks' height,
+    /// so it is not a conflict for them at signing time.
+    pub(super) fn insert_signed_block_in(node: &mut MockNode, tenure: &ConsensusHash) {
+        let now = get_epoch_time_secs();
+        let block = mid_tenure_block(&fixture_miner(), tenure, &StacksBlockId([8; 32]), 5, now);
+        let mut info = BlockInfo::from(proposal_of(&block));
+        info.valid = Some(true);
+        info.mark_locally_accepted(false).unwrap();
+        info.signed_self = Some(now);
+        node.signer.signer_db.insert_block(&info).unwrap();
+    }
+
+    /// As [`insert_signed_block_in`], for a block the signer set signed and we did not.
+    fn insert_group_signed_block_in(node: &mut MockNode, tenure: &ConsensusHash) {
+        let now = get_epoch_time_secs();
+        let block = mid_tenure_block(&fixture_miner(), tenure, &StacksBlockId([8; 32]), 5, now);
+        let mut info = BlockInfo::from(proposal_of(&block));
+        info.mark_globally_accepted().unwrap();
+        assert!(info.signed_self.is_none() && info.signed_group.is_some());
+        node.signer.signer_db.insert_block(&info).unwrap();
+    }
+
+    /// The tenure the fixture blocks are in, unless a test builds its own.
+    pub(super) const FIXTURE_TENURE: ConsensusHash = ConsensusHash([1; 20]);
+    /// The tenure `FIXTURE_TENURE` builds on.
+    pub(super) const FIXTURE_PARENT_TENURE: ConsensusHash = ConsensusHash([0; 20]);
+
+    /// A local state machine that names `tenure_id` as the active miner's tenure, built on
+    /// `FIXTURE_PARENT_TENURE`.
+    pub(super) fn following_active_miner(tenure_id: ConsensusHash) -> LocalStateMachine {
+        following_active_miner_built_on(tenure_id, FIXTURE_PARENT_TENURE)
+    }
+
+    /// A local state machine at the fixture tenure's burn block that has timed out that
+    /// tenure's miner and names the tenure it builds on as the active one again.
+    pub(super) fn timed_out_fixture_miner() -> LocalStateMachine {
+        LocalStateMachine::Initialized(SignerStateMachine {
+            burn_block: FIXTURE_TENURE,
             burn_block_height: 2,
             current_miner: MinerState::ActiveMiner {
                 current_miner_pkh: Hash160([0; 20]),
-                tenure_id: active_miner_tenure,
-                parent_tenure_id: ConsensusHash([0; 20]),
-                parent_tenure_last_block: block_a.header.parent_block_id.clone(),
+                tenure_id: FIXTURE_PARENT_TENURE,
+                parent_tenure_id: ConsensusHash([4; 20]),
+                parent_tenure_last_block: StacksBlockId([8; 32]),
+                parent_tenure_last_block_height: 8,
+            },
+            active_signer_protocol_version: 2,
+        })
+    }
+
+    /// A local state machine in which no miner is valid.
+    pub(super) fn following_no_valid_miner() -> LocalStateMachine {
+        LocalStateMachine::Initialized(SignerStateMachine {
+            burn_block: FIXTURE_TENURE,
+            burn_block_height: 2,
+            current_miner: MinerState::NoValidMiner,
+            active_signer_protocol_version: 2,
+        })
+    }
+
+    /// A local state machine that names `tenure_id` as the active miner's tenure, built on
+    /// `parent_tenure_id`.
+    pub(super) fn following_active_miner_built_on(
+        tenure_id: ConsensusHash,
+        parent_tenure_id: ConsensusHash,
+    ) -> LocalStateMachine {
+        LocalStateMachine::Initialized(SignerStateMachine {
+            burn_block: tenure_id.clone(),
+            burn_block_height: 2,
+            current_miner: MinerState::ActiveMiner {
+                current_miner_pkh: Hash160([0; 20]),
+                tenure_id,
+                parent_tenure_id,
+                parent_tenure_last_block: StacksBlockId([9; 32]),
                 parent_tenure_last_block_height: 9,
             },
             active_signer_protocol_version: 2,
-        });
+        })
+    }
+
+    /// `tenure_last_block_proposal_timeout` in the in-flight and pre-commit fixtures: how long
+    /// after first receipt a block of the active miner's parent tenure may still complete.
+    const IN_FLIGHT_COMPLETION_TIMEOUT: Duration = Duration::from_secs(100_000);
+
+    /// How long before the fixture's event we first received the fixture block, for cases
+    /// where that does not matter.
+    pub(super) const FIRST_RECEIVED_NOW: u64 = 0;
+
+    /// Record `block` as first received `first_received_secs_ago` seconds ago.
+    pub(super) fn first_received(block: &NakamotoBlock, first_received_secs_ago: u64) -> BlockInfo {
+        let mut info = BlockInfo::from(proposal_of(block));
+        info.proposed_time = get_epoch_time_secs() - first_received_secs_ago;
+        info
+    }
+
+    /// Validate tenure-start block A, first received `first_received_secs_ago` seconds ago,
+    /// while our local state machine is `view`, and report what the signer did for A.
+    fn run_in_flight_tenure_start_case(
+        view: LocalStateMachine,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+    ) -> RecordedOutcome {
+        run_in_flight_tenure_start_case_in_set(view, SetView::Ours, record, first_received_secs_ago)
+    }
+
+    /// As [`run_in_flight_tenure_start_case`], with the signer set's agreed view given
+    /// separately from our own.
+    fn run_in_flight_tenure_start_case_in_set(
+        view: LocalStateMachine,
+        set_view: SetView,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+    ) -> RecordedOutcome {
+        run_in_flight_tenure_start_case_shaped(
+            view,
+            set_view,
+            record,
+            first_received_secs_ago,
+            |_| {},
+        )
+    }
+
+    /// As [`run_in_flight_tenure_start_case_in_set`], with block A's row changed by `shape_a`
+    /// before its validation returns.
+    fn run_in_flight_tenure_start_case_shaped(
+        view: LocalStateMachine,
+        set_view: SetView,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+        shape_a: impl FnOnce(&mut BlockInfo),
+    ) -> RecordedOutcome {
+        let (block_a, _block_b, tips) = sibling_fixture(get_epoch_time_secs(), false);
+        let hash_a = block_a.header.signer_signature_hash();
+        let mut node = set_view.node(tips, IN_FLIGHT_COMPLETION_TIMEOUT);
+        let mut info_a = first_received(&block_a, first_received_secs_ago);
+        shape_a(&mut info_a);
+        node.signer.signer_db.insert_block(&info_a).unwrap();
+        match record {
+            SignerDbRecord::Nothing => {}
+            SignerDbRecord::SignedBlockIn(tenure) => insert_signed_block_in(&mut node, &tenure),
+            SignerDbRecord::GroupSignedBlockIn(tenure) => {
+                insert_group_signed_block_in(&mut node, &tenure)
+            }
+            SignerDbRecord::ReorgPermitted => {
+                node.signer
+                    .signer_db
+                    .mark_tenure_superseded(
+                        &block_a.header.consensus_hash,
+                        1,
+                        &PERMITTING_TENURE,
+                        &BurnchainHeaderHash([0xbb; 32]),
+                    )
+                    .unwrap();
+            }
+        }
+        node.signer.local_state_machine = view;
 
         let (result_tx, _result_rx) = mpsc::channel();
         let mut sortition = None;
@@ -2093,10 +2325,58 @@ mod async_sibling_validation {
         // We permitted the active miner to reorg A's tenure while A was in flight.
         // So block A must not be signed afterwards.
         let outcome = run_superseded_tenure_case(PERMITTING_TENURE);
-        let expected_reason = RejectReason::ConsensusHashMismatch {
-            actual: ConsensusHash([1; 20]),
-            expected: PERMITTING_TENURE,
-        };
+        assert_a_rejected(
+            &outcome,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: PERMITTING_TENURE,
+            },
+        );
+    }
+
+    #[test]
+    fn block_in_superseded_tenure_is_signed_once_reorging_tenure_is_not_active() {
+        // The reorging tenure is no longer the active miner's: we fell back to A's own
+        // tenure (e.g. the permitting miner timed out). A's tenure is live again, so the
+        // permit must not keep its blocks from being signed.
+        let outcome = run_superseded_tenure_case(ConsensusHash([1; 20]));
+        assert_a_signed(&outcome.info);
+    }
+
+    #[test]
+    fn block_of_a_tenure_the_active_miner_does_not_build_on_is_not_signed() {
+        // A's validation returns after we moved to another miner's tenure, one that does not
+        // build on A's. No permit is involved: the tenure simply is not one we sign in any
+        // more.
+        let active = ConsensusHash([3; 20]);
+        let outcome = run_in_flight_tenure_start_case(
+            following_active_miner(active.clone()),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_rejected(
+            &outcome,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    #[test]
+    fn first_block_of_the_active_tenure_is_signed() {
+        // Same block, same state machine shape, but A's tenure is the active miner's.
+        let outcome = run_in_flight_tenure_start_case(
+            following_active_miner(FIXTURE_TENURE),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_signed(&outcome.info);
+    }
+
+    /// Assert that block A was answered with a rejection for `expected_reason`, and neither
+    /// pre-committed nor signed.
+    fn assert_a_rejected(outcome: &RecordedOutcome, expected_reason: RejectReason) {
         let summary = outcome.summary();
         assert_eq!(
             summary.responses,
@@ -2108,12 +2388,822 @@ mod async_sibling_validation {
     }
 
     #[test]
-    fn block_in_superseded_tenure_is_signed_once_reorging_tenure_is_not_active() {
-        // The reorging tenure is no longer the active miner's: we fell back to A's own
-        // tenure (e.g. the permitting miner timed out). A's tenure is live again, so the
-        // permit must not keep its blocks from being signed.
-        let outcome = run_superseded_tenure_case(ConsensusHash([1; 20]));
+    fn block_of_the_tenure_the_active_miner_builds_on_is_signed_until_the_active_tenure_has_a_signed_block(
+    ) {
+        // The next tenure became active while A, a block of the tenure it builds on, was
+        // still being validated. A may complete while the next tenure has no signed block.
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let outcome = run_in_flight_tenure_start_case(
+            view.clone(),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
         assert_a_signed(&outcome.info);
+
+        // Signed blocks of A's own tenure, or of an unrelated one, do not close it.
+        for tenure in [FIXTURE_TENURE, ConsensusHash([4; 20])] {
+            let outcome = run_in_flight_tenure_start_case(
+                view.clone(),
+                SignerDbRecord::SignedBlockIn(tenure),
+                FIRST_RECEIVED_NOW,
+            );
+            assert_a_signed(&outcome.info);
+        }
+
+        // Once the active tenure has a signed block, ours or the set's, A is refused.
+        for record in [
+            SignerDbRecord::SignedBlockIn(active.clone()),
+            SignerDbRecord::GroupSignedBlockIn(active.clone()),
+        ] {
+            let outcome = run_in_flight_tenure_start_case(view.clone(), record, FIRST_RECEIVED_NOW);
+            assert_a_rejected(
+                &outcome,
+                RejectReason::ConsensusHashMismatch {
+                    actual: FIXTURE_TENURE,
+                    expected: active.clone(),
+                },
+            );
+        }
+    }
+
+    /// The exception lasts `tenure_last_block_proposal_timeout` from when we first received
+    /// the block, not from the tenure change: past it, a late validation of a block of the
+    /// tenure the active miner builds on is refused like any block outside the active tenure.
+    #[test]
+    fn block_of_the_tenure_the_active_miner_builds_on_is_not_signed_past_its_completion_deadline() {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let deadline = IN_FLIGHT_COMPLETION_TIMEOUT.as_secs();
+        let outcome =
+            run_in_flight_tenure_start_case(view.clone(), SignerDbRecord::Nothing, deadline - 10);
+        assert_a_signed(&outcome.info);
+
+        let outcome = run_in_flight_tenure_start_case(view, SignerDbRecord::Nothing, deadline + 10);
+        assert_a_rejected(
+            &outcome,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    /// The deadline bounds only the parent-tenure exception: a block of the active miner's
+    /// own tenure is signed however long ago we first received it.
+    #[test]
+    fn first_block_of_the_active_tenure_is_signed_past_the_completion_deadline() {
+        let outcome = run_in_flight_tenure_start_case(
+            following_active_miner(FIXTURE_TENURE),
+            SignerDbRecord::Nothing,
+            IN_FLIGHT_COMPLETION_TIMEOUT.as_secs() + 10,
+        );
+        assert_a_signed(&outcome.info);
+    }
+
+    /// Mark a block as signed by the signer set and not by us.
+    pub(super) fn group_signed(info: &mut BlockInfo) {
+        info.mark_locally_accepted(true).unwrap();
+        assert!(info.signed_self.is_none() && info.signed_group.is_some());
+    }
+
+    /// As [`group_signed`], and the node has processed the block.
+    fn globally_accepted(info: &mut BlockInfo) {
+        info.mark_globally_accepted().unwrap();
+        assert!(info.signed_self.is_none() && info.signed_group.is_some());
+    }
+
+    /// Assert that block A, which the signer set signed without us, got no response from us:
+    /// no rejection, no pre-commit and no signature, and the node's verdict is kept.
+    fn assert_group_signed_a_left_alone(outcome: &RecordedOutcome, state: BlockState) {
+        assert_eq!(
+            outcome.summary(),
+            Outcome {
+                responses: Responses::None,
+                pre_commits: 0,
+                own_pre_commit_persisted: false,
+                signed_self: false,
+                valid: Some(true),
+                reject_reason: None,
+                state,
+            }
+        );
+    }
+
+    /// The signer set signed A without us, and the next tenure has a signed block by the time
+    /// our validation of A returns. A is in the chain whatever we do, so we do not sign it in
+    /// a tenure we no longer sign in, and do not reject a block the set accepted either.
+    #[test]
+    fn late_validation_of_a_group_signed_block_outside_the_signable_tenure_is_not_answered() {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let run = |record, first_received_secs_ago, shape_a: fn(&mut BlockInfo)| {
+            run_in_flight_tenure_start_case_shaped(
+                view.clone(),
+                SetView::Ours,
+                record,
+                first_received_secs_ago,
+                shape_a,
+            )
+        };
+
+        // While A's tenure is still signable, the late signature goes out as before.
+        let outcome = run(SignerDbRecord::Nothing, FIRST_RECEIVED_NOW, group_signed);
+        assert_a_signed(&outcome.info);
+
+        // The active tenure has a signed block.
+        let outcome = run(
+            SignerDbRecord::SignedBlockIn(active.clone()),
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_group_signed_a_left_alone(&outcome, BlockState::LocallyAccepted);
+        let outcome = run(
+            SignerDbRecord::SignedBlockIn(active.clone()),
+            FIRST_RECEIVED_NOW,
+            globally_accepted,
+        );
+        assert_group_signed_a_left_alone(&outcome, BlockState::GloballyAccepted);
+
+        // A's completion deadline has passed.
+        let outcome = run(
+            SignerDbRecord::Nothing,
+            IN_FLIGHT_COMPLETION_TIMEOUT.as_secs() + 10,
+            group_signed,
+        );
+        assert_group_signed_a_left_alone(&outcome, BlockState::LocallyAccepted);
+
+        // The same block not signed by the set is still rejected.
+        let outcome = run(
+            SignerDbRecord::SignedBlockIn(active.clone()),
+            FIRST_RECEIVED_NOW,
+            |_| {},
+        );
+        assert_a_rejected(
+            &outcome,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    /// Without a miner view to check the tenure against, a block the set signed without us
+    /// is left alone as well, where any other block is answered with a transient rejection.
+    #[test]
+    fn late_validation_of_a_group_signed_block_without_an_active_miner_is_not_answered() {
+        let outcome = run_in_flight_tenure_start_case_shaped(
+            following_no_valid_miner(),
+            SetView::Ours,
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_group_signed_a_left_alone(&outcome, BlockState::LocallyAccepted);
+    }
+
+    /// A temporary refusal retains validation for signing-time reconsideration.
+    fn assert_a_held_for_miner_view(outcome: &RecordedOutcome, reason: RejectReason) {
+        let summary = outcome.summary();
+        assert_eq!(summary.responses, Responses::Rejected(reason));
+        assert_eq!(summary.reject_reason, None);
+        assert_eq!(summary.valid, Some(true));
+        assert!(!summary.signed_self);
+        assert_eq!(summary.pre_commits, 0);
+    }
+
+    /// A local active miner or pending transition does not replace missing agreement.
+    #[test]
+    fn no_block_is_signed_without_an_agreed_view() {
+        let next = ConsensusHash([3; 20]);
+        let LocalStateMachine::Initialized(prior) =
+            following_active_miner_built_on(next.clone(), FIXTURE_TENURE)
+        else {
+            unreachable!("following_active_miner_built_on returns an initialized machine");
+        };
+        for own_view in [
+            LocalStateMachine::Uninitialized,
+            following_active_miner(FIXTURE_TENURE),
+            following_active_miner(next.clone()),
+            following_active_miner_built_on(next, FIXTURE_TENURE),
+            pending_burn_block_after(FIXTURE_TENURE),
+            LocalStateMachine::Pending {
+                update: StateMachineUpdate::BurnBlock(NewBurnBlock {
+                    burn_block_height: 3,
+                    consensus_hash: PENDING_BURN_BLOCK,
+                }),
+                prior,
+            },
+        ] {
+            let outcome = run_in_flight_tenure_start_case_in_set(
+                own_view,
+                SetView::NoneAgreed,
+                SignerDbRecord::Nothing,
+                FIRST_RECEIVED_NOW,
+            );
+            assert_a_held_for_miner_view(&outcome, RejectReason::NoSignerConsensus);
+            assert!(RejectReason::NoSignerConsensus.is_transient());
+        }
+    }
+
+    /// Agreement that no miner is valid takes precedence over our local active miner.
+    #[test]
+    fn no_block_is_signed_when_the_set_agrees_on_no_valid_miner() {
+        for own_view in [
+            following_no_valid_miner(),
+            following_active_miner(FIXTURE_TENURE),
+            following_active_miner_built_on(ConsensusHash([3; 20]), FIXTURE_TENURE),
+            pending_burn_block_after(FIXTURE_TENURE),
+        ] {
+            let outcome = run_in_flight_tenure_start_case_in_set(
+                own_view,
+                SetView::Cosigner(following_no_valid_miner()),
+                SignerDbRecord::Nothing,
+                FIRST_RECEIVED_NOW,
+            );
+            assert_a_held_for_miner_view(&outcome, RejectReason::NoSortitionView);
+            assert!(RejectReason::NoSortitionView.is_transient());
+        }
+    }
+
+    /// A temporary refusal must recover through the same parent-tenure rule on every path.
+    #[test]
+    fn in_flight_block_is_reconsidered_when_miner_agreement_returns() {
+        #[derive(Clone, Copy)]
+        enum CompletionStage {
+            Validation,
+            PreCommit,
+            Reproposal,
+        }
+
+        for stage in [
+            CompletionStage::Validation,
+            CompletionStage::PreCommit,
+            CompletionStage::Reproposal,
+        ] {
+            for (view, reason) in [
+                (
+                    pending_burn_block_after(FIXTURE_TENURE),
+                    RejectReason::NoSignerConsensus,
+                ),
+                (following_no_valid_miner(), RejectReason::NoSortitionView),
+            ] {
+                for successor_signed in [false, true] {
+                    let (block, _, tips) = sibling_fixture(get_epoch_time_secs(), false);
+                    let hash = block.header.signer_signature_hash();
+                    let mut node =
+                        MockNode::new(tips, Duration::from_secs(100_000), Duration::ZERO);
+                    let mut info = BlockInfo::from(proposal_of(&block));
+                    match stage {
+                        CompletionStage::Validation => {}
+                        CompletionStage::PreCommit => info.mark_pre_committed().unwrap(),
+                        CompletionStage::Reproposal => info.valid = Some(true),
+                    }
+                    node.signer.signer_db.insert_block(&info).unwrap();
+                    node.signer.local_state_machine = view.clone();
+                    let event = match stage {
+                        CompletionStage::Validation => validate_ok(&hash),
+                        CompletionStage::PreCommit => SignerEvent::SignerMessages {
+                            signer_set: u32::try_from(node.signer.reward_cycle % 2).unwrap(),
+                            messages: vec![(
+                                0,
+                                StacksPublicKey::from_private(&node.signer.private_key),
+                                SignerMessage::BlockPreCommit(hash.clone()),
+                            )],
+                            received_time: SystemTime::now(),
+                        },
+                        CompletionStage::Reproposal => {
+                            SignerEvent::MinerMessages(vec![SignerMessage::BlockProposal(
+                                proposal_of(&block),
+                            )])
+                        }
+                    };
+                    let (result_tx, _result_rx) = mpsc::channel();
+                    let mut sortition = None;
+                    node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash.clone()));
+                    node.signer.process_event(
+                        &node.client,
+                        &mut sortition,
+                        Some(&event),
+                        &result_tx,
+                        1,
+                        Some(1),
+                    );
+                    let held = RecordedOutcome::collect(&mut node, &hash);
+                    assert_a_held_for_miner_view(&held, reason.clone());
+
+                    let successor = ConsensusHash([3; 20]);
+                    node.signer.local_state_machine =
+                        following_active_miner_built_on(successor.clone(), FIXTURE_TENURE);
+                    if successor_signed {
+                        insert_signed_block_in(&mut node, &successor);
+                    }
+                    node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash.clone()));
+                    node.signer.process_event(
+                        &node.client,
+                        &mut sortition,
+                        Some(&SignerEvent::MinerMessages(vec![
+                            SignerMessage::BlockProposal(proposal_of(&block)),
+                        ])),
+                        &result_tx,
+                        1,
+                        Some(1),
+                    );
+                    let resumed = RecordedOutcome::collect(&mut node, &hash);
+                    if successor_signed {
+                        assert_eq!(
+                            resumed.summary().responses,
+                            Responses::Rejected(RejectReason::ConsensusHashMismatch {
+                                actual: FIXTURE_TENURE,
+                                expected: successor,
+                            })
+                        );
+                        assert!(!resumed.summary().signed_self);
+                        assert_eq!(resumed.summary().pre_commits, 0);
+                    } else {
+                        assert_a_signed(&resumed.info);
+                    }
+                    node.shutdown();
+                }
+            }
+        }
+    }
+
+    /// The consensus hash of the burn block [`pending_burn_block_after`] waits on.
+    const PENDING_BURN_BLOCK: ConsensusHash = ConsensusHash([9; 20]);
+
+    /// A state machine waiting on a burn block the node has not processed yet, which will
+    /// replace a view naming `prior_active_tenure` as the active miner's tenure.
+    pub(super) fn pending_burn_block_after(
+        prior_active_tenure: ConsensusHash,
+    ) -> LocalStateMachine {
+        let LocalStateMachine::Initialized(prior) = following_active_miner(prior_active_tenure)
+        else {
+            unreachable!("following_active_miner returns an initialized state machine");
+        };
+        LocalStateMachine::Pending {
+            update: StateMachineUpdate::BurnBlock(NewBurnBlock {
+                burn_block_height: 3,
+                consensus_hash: PENDING_BURN_BLOCK,
+            }),
+            prior,
+        }
+    }
+
+    #[test]
+    fn the_tenure_is_checked_against_the_view_the_signer_set_agrees_on() {
+        // Proposal intake judges a block by the set's agreed view of the active miner, and
+        // the check before signing has to use the same one. A signer whose own view is at
+        // another burn block must neither refuse a block the set is signing nor sign one it
+        // is not. (A view that differs at the same burn block is covered below.)
+        let other = ConsensusHash([3; 20]);
+
+        // The set follows A's tenure. Our own view names another tenure, or is waiting on a
+        // burn block our node has not processed. A is pre-committed all the same; the
+        // cosigner holds the rest of the weight, so it is not signed yet.
+        for own_view in [
+            following_active_miner(other.clone()),
+            pending_burn_block_after(other.clone()),
+        ] {
+            let outcome = run_in_flight_tenure_start_case_in_set(
+                own_view,
+                SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+                SignerDbRecord::Nothing,
+                FIRST_RECEIVED_NOW,
+            );
+            let summary = outcome.summary();
+            assert_eq!(summary.responses, Responses::None);
+            assert_eq!(summary.reject_reason, None);
+            assert_eq!(summary.pre_commits, 1, "block A should be pre-committed");
+        }
+
+        // The set has moved to another tenure while our own view still names A's.
+        let outcome = run_in_flight_tenure_start_case_in_set(
+            following_active_miner(FIXTURE_TENURE),
+            SetView::Cosigner(following_active_miner(other.clone())),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_rejected(
+            &outcome,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: other,
+            },
+        );
+    }
+
+    /// Our own view can move ahead of the agreed one: an inactivity timeout switches each
+    /// signer from a miner back to the one before it at about the same moment, and the
+    /// agreed view only follows as the other signers' updates arrive. While our view names
+    /// another tenure at the agreed view's burn block, we must not sign against the agreed
+    /// view, but keep the block's validation so it can be signed once the views agree.
+    #[test]
+    fn the_agreed_view_is_not_signed_against_while_our_view_at_its_burn_block_differs() {
+        let outcome = run_in_flight_tenure_start_case_in_set(
+            timed_out_fixture_miner(),
+            SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_held_for_miner_view(&outcome, RejectReason::NoSignerConsensus);
+    }
+
+    /// As above, when every signer pre-commits to A: we do not sign it while our view differs,
+    /// and its validation is kept. Once our view agrees, the same pre-commits sign A.
+    #[test]
+    fn the_pre_commit_threshold_does_not_sign_against_the_agreed_view_while_our_view_at_its_burn_block_differs(
+    ) {
+        let info_a = run_pre_commit_threshold_case_in_set(
+            timed_out_fixture_miner(),
+            SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert!(info_a.signed_self.is_none(), "got state {}", info_a.state);
+        assert_eq!(info_a.valid, Some(true));
+        assert_eq!(info_a.reject_reason, None);
+
+        // Once our view agrees, the same pre-commits sign A.
+        let info_a = run_pre_commit_threshold_case_in_set(
+            following_active_miner(FIXTURE_TENURE),
+            SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_signed(&info_a);
+    }
+
+    /// Deliver the pre-commit that carries tenure-start block A, which we first received
+    /// `first_received_secs_ago` seconds ago and validated and pre-committed, to the signing
+    /// threshold while our state machine is `view` and
+    /// the signer db also holds `record`.
+    fn run_pre_commit_threshold_case(
+        view: LocalStateMachine,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+    ) -> BlockInfo {
+        run_pre_commit_threshold_case_in_set(view, SetView::Ours, record, first_received_secs_ago)
+    }
+
+    /// As [`run_pre_commit_threshold_case`], with the signer set's agreed view given
+    /// separately from our own. Every signer in the set pre-commits to A.
+    fn run_pre_commit_threshold_case_in_set(
+        view: LocalStateMachine,
+        set_view: SetView,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+    ) -> BlockInfo {
+        run_pre_commit_threshold_case_shaped(
+            view,
+            set_view,
+            record,
+            first_received_secs_ago,
+            |_| {},
+        )
+        .info
+    }
+
+    /// As [`run_pre_commit_threshold_case_in_set`], with block A's row changed by `shape_a`
+    /// before the pre-commit arrives. Reports what the signer did for A.
+    fn run_pre_commit_threshold_case_shaped(
+        view: LocalStateMachine,
+        set_view: SetView,
+        record: SignerDbRecord,
+        first_received_secs_ago: u64,
+        shape_a: impl FnOnce(&mut BlockInfo),
+    ) -> RecordedOutcome {
+        let (block_a, _block_b, tips) = sibling_fixture(get_epoch_time_secs(), false);
+        let hash_a = block_a.header.signer_signature_hash();
+        let has_cosigner = !matches!(set_view, SetView::Ours);
+        let mut node = set_view.node(tips, IN_FLIGHT_COMPLETION_TIMEOUT);
+        let mut info_a = first_received(&block_a, first_received_secs_ago);
+        info_a.valid = Some(true);
+        info_a.mark_pre_committed().unwrap();
+        shape_a(&mut info_a);
+        node.signer.signer_db.insert_block(&info_a).unwrap();
+        match record {
+            SignerDbRecord::Nothing => {}
+            SignerDbRecord::SignedBlockIn(tenure) => insert_signed_block_in(&mut node, &tenure),
+            SignerDbRecord::GroupSignedBlockIn(_) | SignerDbRecord::ReorgPermitted => {
+                unreachable!("not used by the pre-commit cases")
+            }
+        }
+        node.signer.local_state_machine = view;
+
+        let mut pre_commits = vec![(
+            0,
+            StacksPublicKey::from_private(&node.signer.private_key),
+            SignerMessage::BlockPreCommit(hash_a.clone()),
+        )];
+        if has_cosigner {
+            pre_commits.push((
+                1,
+                StacksPublicKey::from_private(&StacksPrivateKey::from_seed(&[9, 2])),
+                SignerMessage::BlockPreCommit(hash_a.clone()),
+            ));
+        }
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash_a.clone()));
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&SignerEvent::SignerMessages {
+                signer_set: u32::try_from(node.signer.reward_cycle % 2).unwrap(),
+                messages: pre_commits,
+                received_time: SystemTime::now(),
+            }),
+            &result_tx,
+            1,
+            Some(1),
+        );
+        let outcome = RecordedOutcome::collect(&mut node, &hash_a);
+        node.shutdown();
+        outcome
+    }
+
+    /// The pre-commit threshold for A is reached after the signer set signed A without us and
+    /// the next tenure has a signed block. We neither sign A nor reject it, and our record of
+    /// it stays as it was.
+    #[test]
+    fn pre_commit_threshold_does_not_answer_a_group_signed_block_outside_the_signable_tenure() {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+
+        // While A's tenure is still signable, the late signature goes out as before.
+        let outcome = run_pre_commit_threshold_case_shaped(
+            view.clone(),
+            SetView::Ours,
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_a_signed(&outcome.info);
+
+        let outcome = run_pre_commit_threshold_case_shaped(
+            view,
+            SetView::Ours,
+            SignerDbRecord::SignedBlockIn(active),
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_eq!(
+            outcome.summary(),
+            Outcome {
+                responses: Responses::None,
+                pre_commits: 0,
+                own_pre_commit_persisted: true,
+                signed_self: false,
+                valid: Some(true),
+                reject_reason: None,
+                state: BlockState::LocallyAccepted,
+            }
+        );
+    }
+
+    #[test]
+    fn pre_commit_threshold_does_not_sign_a_block_of_a_tenure_we_moved_off() {
+        // The threshold can be reached long after the block was validated. By then we follow
+        // another miner's tenure, one that does not build on A's.
+        let active = ConsensusHash([3; 20]);
+        let info_a = run_pre_commit_threshold_case(
+            following_active_miner(active.clone()),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert!(info_a.signed_self.is_none(), "got state {}", info_a.state);
+        assert_eq!(
+            info_a.reject_reason,
+            Some(RejectReason::ConsensusHashMismatch {
+                actual: ConsensusHash([1; 20]),
+                expected: active,
+            })
+        );
+    }
+
+    #[test]
+    fn pre_commit_threshold_signs_a_block_of_the_tenure_the_active_miner_builds_on_until_the_active_tenure_has_a_signed_block(
+    ) {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let info_a = run_pre_commit_threshold_case(
+            view.clone(),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_signed(&info_a);
+
+        let info_a = run_pre_commit_threshold_case(
+            view,
+            SignerDbRecord::SignedBlockIn(active.clone()),
+            FIRST_RECEIVED_NOW,
+        );
+        assert!(info_a.signed_self.is_none(), "got state {}", info_a.state);
+        assert_eq!(
+            info_a.reject_reason,
+            Some(RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            })
+        );
+    }
+
+    #[test]
+    fn pre_commit_threshold_does_not_sign_a_block_of_the_tenure_the_active_miner_builds_on_past_its_completion_deadline(
+    ) {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let deadline = IN_FLIGHT_COMPLETION_TIMEOUT.as_secs();
+        let info_a =
+            run_pre_commit_threshold_case(view.clone(), SignerDbRecord::Nothing, deadline - 10);
+        assert_a_signed(&info_a);
+
+        let info_a = run_pre_commit_threshold_case(view, SignerDbRecord::Nothing, deadline + 10);
+        assert!(info_a.signed_self.is_none(), "got state {}", info_a.state);
+        assert_eq!(
+            info_a.reject_reason,
+            Some(RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            })
+        );
+    }
+
+    /// Give `node` a view that a proposal of `block` passes intake against: the fixture miner
+    /// is the active miner, building on the block's parent.
+    fn follow_the_fixture_miner(node: &mut MockNode, block: &NakamotoBlock) {
+        node.signer.local_state_machine = LocalStateMachine::Initialized(SignerStateMachine {
+            burn_block: FIXTURE_TENURE,
+            burn_block_height: 2,
+            current_miner: MinerState::ActiveMiner {
+                current_miner_pkh: Hash160::from_node_public_key(&StacksPublicKey::from_private(
+                    &fixture_miner(),
+                )),
+                tenure_id: FIXTURE_TENURE,
+                parent_tenure_id: FIXTURE_PARENT_TENURE,
+                parent_tenure_last_block: block.header.parent_block_id.clone(),
+                parent_tenure_last_block_height: block.header.chain_length - 1,
+            },
+            active_signer_protocol_version: 2,
+        });
+    }
+
+    /// A re-proposal of a block we already know is a retry of it: re-recording the block
+    /// must keep the time we first received it, which the parent-tenure completion deadline
+    /// counts from. The proposal time itself still moves to the re-proposal, since tenure
+    /// timing reads it.
+    #[test]
+    fn a_reproposal_keeps_the_time_the_block_was_first_received() {
+        let (block, _, tips) = sibling_fixture(get_epoch_time_secs(), false);
+        let hash = block.header.signer_signature_hash();
+        let mut node = MockNode::new(tips, IN_FLIGHT_COMPLETION_TIMEOUT, Duration::ZERO);
+        let mut info = first_received(&block, 1_000);
+        let first_received_at = info.proposed_time;
+        // A reconsiderable refusal: the re-proposal is evaluated as a new proposal and the
+        // block re-recorded.
+        info.reject_reason = Some(RejectReason::ConnectivityIssues("test".into()));
+        node.signer.signer_db.insert_block(&info).unwrap();
+        follow_the_fixture_miner(&mut node, &block);
+
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&SignerEvent::MinerMessages(vec![
+                SignerMessage::BlockProposal(proposal_of(&block)),
+            ])),
+            &result_tx,
+            1,
+            Some(1),
+        );
+        let info = node.signer.signer_db.block_lookup(&hash).unwrap().unwrap();
+        node.shutdown();
+        assert_eq!(
+            info.reject_reason, None,
+            "the re-proposal must have been re-recorded for this test to say anything"
+        );
+        assert_eq!(info.first_received_time(), first_received_at);
+        assert!(info.proposed_time > first_received_at);
+    }
+
+    /// A proposal that waited for the global signer state has no row while it waits. When it
+    /// is judged, the block must be recorded as first received when the proposal arrived, not
+    /// when the wait ended: the parent-tenure completion deadline counts from first receipt.
+    #[test]
+    fn a_proposal_that_waited_keeps_the_time_it_arrived() {
+        let (block, _, tips) = sibling_fixture(get_epoch_time_secs(), false);
+        let hash = block.header.signer_signature_hash();
+        let mut node = MockNode::new(tips, IN_FLIGHT_COMPLETION_TIMEOUT, Duration::ZERO);
+        follow_the_fixture_miner(&mut node, &block);
+        let arrived_at = get_epoch_time_secs() - 1_000;
+        node.signer.deferred_proposals.push(DeferredProposal {
+            proposal: proposal_of(&block),
+            first_seen: Instant::now(),
+            first_received: arrived_at,
+        });
+        // Judge it on the next pass whether or not the state has formed.
+        node.signer.global_state_defer_timeout = Duration::ZERO;
+
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer
+            .process_event(&node.client, &mut sortition, None, &result_tx, 1, Some(1));
+        assert!(node.signer.deferred_proposals.is_empty());
+        let info = node.signer.signer_db.block_lookup(&hash).unwrap();
+        node.shutdown();
+        let info =
+            info.expect("the proposal must have been recorded for this test to say anything");
+        assert_eq!(info.first_received_time(), arrived_at);
+        assert!(info.proposed_time > arrived_at);
+    }
+
+    /// A proposal refused at intake is not stored, so it does not start the time the block
+    /// was first taken in: when the block is proposed again and taken in, that time counts
+    /// from the later proposal. This holds for a proposal that waited before it was refused,
+    /// too.
+    #[test]
+    fn a_proposal_refused_at_intake_does_not_start_the_time_the_block_was_first_received() {
+        let (block, _, tips) = sibling_fixture(get_epoch_time_secs(), false);
+        let hash = block.header.signer_signature_hash();
+        let mut node = MockNode::new(tips, IN_FLIGHT_COMPLETION_TIMEOUT, Duration::ZERO);
+        node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash.clone()));
+        // No view to judge the proposal against: it is refused when its wait ends.
+        node.signer.local_state_machine = LocalStateMachine::Uninitialized;
+        node.signer.deferred_proposals.push(DeferredProposal {
+            proposal: proposal_of(&block),
+            first_seen: Instant::now(),
+            first_received: get_epoch_time_secs() - 1_000,
+        });
+        node.signer.global_state_defer_timeout = Duration::ZERO;
+
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer
+            .process_event(&node.client, &mut sortition, None, &result_tx, 1, Some(1));
+        assert!(node.signer.deferred_proposals.is_empty());
+        assert_eq!(
+            node.signer
+                .test_block_messages
+                .as_ref()
+                .unwrap()
+                .response_count,
+            1,
+            "the first proposal must have been refused for this test to say anything"
+        );
+        assert!(
+            node.signer.signer_db.block_lookup(&hash).unwrap().is_none(),
+            "a refused proposal is not stored"
+        );
+
+        // The block is proposed again once there is a view it passes intake against.
+        follow_the_fixture_miner(&mut node, &block);
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&SignerEvent::MinerMessages(vec![
+                SignerMessage::BlockProposal(proposal_of(&block)),
+            ])),
+            &result_tx,
+            1,
+            Some(1),
+        );
+        let info = node.signer.signer_db.block_lookup(&hash).unwrap();
+        node.shutdown();
+        let info = info.expect("the second proposal must have been recorded");
+        assert_eq!(
+            info.first_proposed_time, None,
+            "nothing of the refused proposal is carried over"
+        );
+        assert_eq!(info.first_received_time(), info.proposed_time);
+    }
+
+    /// Even an existing pre-commit quorum needs an agreed active miner before signing.
+    #[test]
+    fn pre_commit_threshold_does_not_sign_without_an_active_miner() {
+        for view in [
+            LocalStateMachine::Uninitialized,
+            pending_burn_block_after(FIXTURE_TENURE),
+            following_no_valid_miner(),
+        ] {
+            let info =
+                run_pre_commit_threshold_case(view, SignerDbRecord::Nothing, FIRST_RECEIVED_NOW);
+            assert!(info.signed_self.is_none(), "got state {}", info.state);
+            assert_eq!(info.reject_reason, None);
+            assert_eq!(info.valid, Some(true));
+            assert_eq!(info.state, BlockState::PreCommitted);
+        }
+    }
+
+    #[test]
+    fn pre_commit_threshold_signs_a_block_of_the_active_tenure() {
+        let info_a = run_pre_commit_threshold_case(
+            following_active_miner(FIXTURE_TENURE),
+            SignerDbRecord::Nothing,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_a_signed(&info_a);
     }
 
     #[test]
@@ -2876,7 +3966,6 @@ mod async_sibling_validation {
         // The freshness window is wide open: A's signature is fresh throughout, so only the
         // orphan record can decide whether it still blocks B.
         let mut node = MockNode::new(tips, Duration::from_secs(100_000), Duration::ZERO);
-
         for block in [&block_a, &block_b] {
             let info = BlockInfo::from(BlockProposal {
                 block: block.clone(),
@@ -2898,6 +3987,9 @@ mod async_sibling_validation {
             1,
             Some(1),
         );
+        // A was signed while tenure 1 was the active miner's. Tenure 2, which B starts, has
+        // since become the active one.
+        node.signer.local_state_machine = following_active_miner(tenure_b.clone());
         match fate {
             TenureAFate::Live => {}
             TenureAFate::SortitionStillCanonical
@@ -3265,6 +4357,8 @@ mod async_sibling_validation {
         // The freshness window is wide open, so only the permit can decide whether our
         // signature over A2 still blocks C1.
         let mut node = MockNode::new(tips, Duration::from_secs(100_000), Duration::ZERO);
+        // Tenure 3, which C1 starts, is the active miner's.
+        node.signer.local_state_machine = following_active_miner(tenure_3.clone());
 
         // We already signed A2, as the signer would have during tenure 1. Recorded directly:
         // what tenure 1's own signing looked like is not what is under test here.
@@ -3702,9 +4796,14 @@ mod reorged_burn_view {
     use stacks_common::types::chainstate::{BurnchainHeaderHash, ConsensusHash, StacksBlockId};
 
     use super::async_sibling_validation::{
-        fixture_miner, mid_tenure_block, sortition_response, validate_ok, MockNode,
+        first_received, fixture_miner, following_active_miner, following_active_miner_built_on,
+        following_no_valid_miner, group_signed, insert_signed_block_in, mid_tenure_block,
+        pending_burn_block_after, sortition_response, timed_out_fixture_miner, validate_ok,
+        MockNode, SetView, FIRST_RECEIVED_NOW, FIXTURE_TENURE,
     };
     use crate::signerdb::{BlockInfo, BlockState};
+    use crate::v0::signer_state::LocalStateMachine;
+    use crate::v0::tests::BlockMessageRecorder;
     use crate::Signer as SignerTrait;
 
     /// The burn view A was built against, and the one the replacement inherits.
@@ -3979,6 +5078,341 @@ mod reorged_burn_view {
         );
     }
 
+    /// Which blocks, besides the re-proposed one, already carry our signature.
+    enum TenureProgress {
+        NothingSigned,
+        /// The re-proposed block's parent, in the same tenure.
+        ParentSigned,
+        /// The parent, and a block of this other tenure.
+        ParentAndBlockIn(ConsensusHash),
+    }
+
+    /// `tenure_last_block_proposal_timeout` in [`run_reproposal_while_following`]: how long
+    /// after first receipt a block of the active miner's parent tenure may still complete.
+    const REPROPOSAL_COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Re-propose a block we first received `first_received_secs_ago` seconds ago and
+    /// validated (its verdict is cached) while our local state machine is `view`. Returns the
+    /// block's row and the activity time credited to its tenure.
+    fn run_reproposal_while_following(
+        view: LocalStateMachine,
+        progress: TenureProgress,
+        first_received_secs_ago: u64,
+    ) -> (Reproposed, Option<u64>) {
+        run_reproposal_in_set(view, SetView::Ours, progress, first_received_secs_ago)
+    }
+
+    /// As [`run_reproposal_while_following`], with the signer set's agreed view given
+    /// separately from our own.
+    fn run_reproposal_in_set(
+        view: LocalStateMachine,
+        set_view: SetView,
+        progress: TenureProgress,
+        first_received_secs_ago: u64,
+    ) -> (Reproposed, Option<u64>) {
+        run_reproposal_shaped(view, set_view, progress, first_received_secs_ago, |_| {})
+    }
+
+    /// As [`run_reproposal_in_set`], with the block's row changed by `shape` before it is
+    /// proposed again.
+    fn run_reproposal_shaped(
+        view: LocalStateMachine,
+        set_view: SetView,
+        progress: TenureProgress,
+        first_received_secs_ago: u64,
+        shape: impl FnOnce(&mut BlockInfo),
+    ) -> (Reproposed, Option<u64>) {
+        let miner = fixture_miner();
+        let tenure = ConsensusHash([1; 20]);
+        let now = get_epoch_time_secs();
+        let parent = mid_tenure_block(&miner, &tenure, &StacksBlockId([9; 32]), 9, now);
+        let block = mid_tenure_block(&miner, &tenure, &parent.block_id(), 10, now);
+        let hash = block.header.signer_signature_hash();
+        let tips = vec![
+            (
+                format!("/v3/sortitions/consensus/{}", tenure.to_hex()),
+                sortition_response(&BurnchainHeaderHash([0xaa; 32]), 1, &tenure, true),
+            ),
+            (
+                format!("/v3/blocks/{}/view", parent.block_id()),
+                parent_view(&tenure, &ConsensusHash([7; 20]), true),
+            ),
+        ];
+        let mut node = set_view.node(tips, REPROPOSAL_COMPLETION_TIMEOUT);
+        if !matches!(progress, TenureProgress::NothingSigned) {
+            let mut parent_info = BlockInfo::from(proposal_of(&parent));
+            parent_info.valid = Some(true);
+            parent_info.mark_locally_accepted(false).unwrap();
+            parent_info.signed_self = Some(now);
+            node.signer.signer_db.insert_block(&parent_info).unwrap();
+        }
+        if let TenureProgress::ParentAndBlockIn(other_tenure) = &progress {
+            insert_signed_block_in(&mut node, other_tenure);
+        }
+        let mut info = first_received(&block, first_received_secs_ago);
+        info.valid = Some(true);
+        shape(&mut info);
+        node.signer.signer_db.insert_block(&info).unwrap();
+        node.signer.local_state_machine = view;
+
+        let (result_tx, _result_rx) = mpsc::channel();
+        let mut sortition = None;
+        node.signer.test_block_messages = Some(BlockMessageRecorder::new(hash.clone()));
+        node.signer.process_event(
+            &node.client,
+            &mut sortition,
+            Some(&SignerEvent::MinerMessages(vec![
+                SignerMessage::BlockProposal(proposal_of(&block)),
+            ])),
+            &result_tx,
+            1,
+            Some(1),
+        );
+        let info = node.signer.signer_db.block_lookup(&hash).unwrap().unwrap();
+        let activity = node
+            .signer
+            .signer_db
+            .get_last_activity_time(&tenure)
+            .unwrap();
+        let messages = node.signer.test_block_messages.take().unwrap();
+        node.shutdown();
+        let rejected_for = messages
+            .first_response
+            .as_ref()
+            .and_then(|response| response.as_block_rejection())
+            .map(|rejection| rejection.response_data.reject_reason.clone());
+        (
+            Reproposed {
+                info,
+                rejected_for,
+                pre_commits: messages.pre_commits,
+            },
+            activity,
+        )
+    }
+
+    /// What a re-proposal left behind: the block's row, the reason of the rejection we
+    /// answered with (if we did), and how many pre-commits we sent.
+    struct Reproposed {
+        info: BlockInfo,
+        rejected_for: Option<RejectReason>,
+        pre_commits: usize,
+    }
+
+    /// Assert that a re-proposal was answered with a rejection for `reason`, like a proposal
+    /// refused at intake: nothing sent towards a signature, no activity credited, and the
+    /// block's record left as it was.
+    fn assert_reproposal_refused(
+        reproposed: &Reproposed,
+        activity: Option<u64>,
+        reason: RejectReason,
+    ) {
+        assert_eq!(reproposed.rejected_for, Some(reason));
+        assert_eq!(reproposed.pre_commits, 0);
+        assert!(reproposed.info.signed_self.is_none());
+        assert_eq!(reproposed.info.valid, Some(true));
+        assert_eq!(reproposed.info.reject_reason, None);
+        assert!(
+            activity.is_none(),
+            "a refused re-send must not be credited as its tenure's activity"
+        );
+    }
+
+    /// A block's tenure is checked when we would sign it, so a block we validated earlier is
+    /// not signed in a tenure we no longer follow when it is proposed again, nor counted as
+    /// that tenure's activity.
+    #[test]
+    fn a_reproposed_block_is_not_signed_in_a_tenure_we_moved_off() {
+        let active = ConsensusHash([3; 20]);
+        let (reproposed, activity) = run_reproposal_while_following(
+            following_active_miner(active.clone()),
+            TenureProgress::NothingSigned,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_reproposal_refused(
+            &reproposed,
+            activity,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    /// A re-proposal is not signed against the agreed view while our own view, at the agreed
+    /// view's burn block, names another tenure. It is once the views agree.
+    #[test]
+    fn a_reproposed_block_is_not_signed_while_our_view_at_the_agreed_burn_block_differs() {
+        let (reproposed, activity) = run_reproposal_in_set(
+            timed_out_fixture_miner(),
+            SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+            TenureProgress::NothingSigned,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_reproposal_refused(&reproposed, activity, RejectReason::NoSignerConsensus);
+
+        let (reproposed, activity) = run_reproposal_in_set(
+            following_active_miner(FIXTURE_TENURE),
+            SetView::Cosigner(following_active_miner(FIXTURE_TENURE)),
+            TenureProgress::NothingSigned,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_eq!(reproposed.rejected_for, None);
+        assert_eq!(reproposed.pre_commits, 1);
+        assert!(activity.is_some());
+    }
+
+    /// The same re-proposal while the block's tenure is the active miner's is signed and
+    /// credited, so the refusal above comes from the tenure, not from having a state machine.
+    #[test]
+    fn a_reproposed_block_in_the_active_tenure_is_signed() {
+        let (reproposed, activity) = run_reproposal_while_following(
+            following_active_miner(FIXTURE_TENURE),
+            TenureProgress::NothingSigned,
+            FIRST_RECEIVED_NOW,
+        );
+        assert!(
+            reproposed.info.signed_self.is_some(),
+            "got state {}",
+            reproposed.info.state
+        );
+        assert!(activity.is_some());
+    }
+
+    /// A block of the tenure the active miner builds on may still complete when it is proposed
+    /// again, and the re-send is credited, while the active tenure has no signed block. Once
+    /// it has one, the re-proposal is refused like any other block outside the active tenure.
+    #[test]
+    fn a_reproposed_block_of_the_tenure_the_active_miner_builds_on_is_signed_until_the_active_tenure_has_a_signed_block(
+    ) {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let (reproposed, activity) = run_reproposal_while_following(
+            view.clone(),
+            TenureProgress::ParentSigned,
+            FIRST_RECEIVED_NOW,
+        );
+        assert_eq!(reproposed.rejected_for, None);
+        assert!(
+            reproposed.info.signed_self.is_some(),
+            "got state {}",
+            reproposed.info.state
+        );
+        assert!(activity.is_some());
+
+        let (reproposed, activity) = run_reproposal_while_following(
+            view,
+            TenureProgress::ParentAndBlockIn(active.clone()),
+            FIRST_RECEIVED_NOW,
+        );
+        assert_reproposal_refused(
+            &reproposed,
+            activity,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    /// A re-proposed block that the signer set signed without us, in a tenure we no longer
+    /// sign in, gets no response: no signature, and no rejection of a block the set accepted.
+    #[test]
+    fn a_reproposed_group_signed_block_outside_the_signable_tenure_is_not_answered() {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+
+        // While the block's tenure is still signable, the late signature goes out as before.
+        let (reproposed, _activity) = run_reproposal_shaped(
+            view.clone(),
+            SetView::Ours,
+            TenureProgress::ParentSigned,
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_eq!(reproposed.rejected_for, None);
+        assert!(
+            reproposed.info.signed_self.is_some(),
+            "got state {}",
+            reproposed.info.state
+        );
+
+        let (reproposed, activity) = run_reproposal_shaped(
+            view,
+            SetView::Ours,
+            TenureProgress::ParentAndBlockIn(active),
+            FIRST_RECEIVED_NOW,
+            group_signed,
+        );
+        assert_eq!(reproposed.rejected_for, None);
+        assert_eq!(reproposed.pre_commits, 0);
+        assert!(reproposed.info.signed_self.is_none());
+        assert_eq!(reproposed.info.valid, Some(true));
+        assert_eq!(reproposed.info.reject_reason, None);
+        assert_eq!(reproposed.info.state, BlockState::LocallyAccepted);
+        assert!(
+            activity.is_none(),
+            "a re-send we do not act on must not be credited as its tenure's activity"
+        );
+    }
+
+    /// The parent-tenure exception lasts `tenure_last_block_proposal_timeout` from when we
+    /// first received the block. Proposing it again does not extend that: past it, the
+    /// re-proposal is refused and not credited as activity.
+    #[test]
+    fn a_reproposed_block_of_the_tenure_the_active_miner_builds_on_is_not_signed_past_its_completion_deadline(
+    ) {
+        let active = ConsensusHash([3; 20]);
+        let view = following_active_miner_built_on(active.clone(), FIXTURE_TENURE);
+        let deadline = REPROPOSAL_COMPLETION_TIMEOUT.as_secs();
+        let (reproposed, activity) = run_reproposal_while_following(
+            view.clone(),
+            TenureProgress::ParentSigned,
+            deadline - 10,
+        );
+        assert!(
+            reproposed.info.signed_self.is_some(),
+            "got state {}",
+            reproposed.info.state
+        );
+        assert!(activity.is_some());
+
+        let (reproposed, activity) =
+            run_reproposal_while_following(view, TenureProgress::ParentSigned, deadline + 10);
+        assert_reproposal_refused(
+            &reproposed,
+            activity,
+            RejectReason::ConsensusHashMismatch {
+                actual: FIXTURE_TENURE,
+                expected: active,
+            },
+        );
+    }
+
+    /// With no agreed view, or no active miner in it, there is no tenure to sign in and
+    /// nothing to credit activity to.
+    #[test]
+    fn a_reproposed_block_is_not_signed_without_an_active_miner() {
+        for (view, reason) in [
+            (
+                LocalStateMachine::Uninitialized,
+                RejectReason::NoSignerConsensus,
+            ),
+            (
+                pending_burn_block_after(FIXTURE_TENURE),
+                RejectReason::NoSignerConsensus,
+            ),
+            (following_no_valid_miner(), RejectReason::NoSortitionView),
+        ] {
+            let (reproposed, activity) = run_reproposal_while_following(
+                view,
+                TenureProgress::NothingSigned,
+                FIRST_RECEIVED_NOW,
+            );
+            assert_reproposal_refused(&reproposed, activity, reason);
+        }
+    }
+
     /// The cached verdict says the block was valid; it does not say its fork is still live.
     /// The node validates a block against whichever fork its burn view is on, so revalidating
     /// would return the same answer -- this has to be caught where the cached verdict is acted
@@ -4094,7 +5528,9 @@ mod reward_cycle_retirement {
     use stacks_common::util::get_epoch_time_secs;
     use stacks_common::util::secp256k1::MessageSignature;
 
-    use super::async_sibling_validation::{tenure_start, validate_ok, MockNode};
+    use super::async_sibling_validation::{
+        following_active_miner, tenure_start, validate_ok, MockNode,
+    };
     use crate::signerdb::{BlockInfo, BlockState};
     use crate::Signer as SignerTrait;
     /// Drive one block's validation response through a signer configured for reward cycle 1,
@@ -4385,6 +5821,7 @@ mod reward_cycle_retirement {
 
         // It resolves to our own cycle again, and the same signer goes back to work without
         // needing to be restarted.
+        node.signer.local_state_machine = following_active_miner(resolved_tenure.clone());
         node.signer.process_event(
             &node.client,
             &mut sortition,
@@ -4560,6 +5997,7 @@ mod global_state_deferral {
         let (result_tx, _result_rx) = mpsc::channel();
         let mut sortition = None;
 
+        let arrived_no_earlier_than = get_epoch_time_secs();
         node.signer.process_event(
             &node.client,
             &mut sortition,
@@ -4568,10 +6006,16 @@ mod global_state_deferral {
             1,
             Some(1),
         );
+        let arrived_no_later_than = get_epoch_time_secs();
         assert_eq!(
             node.signer.deferred_proposals.len(),
             1,
             "held back, not judged"
+        );
+        let first_received = node.signer.deferred_proposals[0].first_received;
+        assert!(
+            (arrived_no_earlier_than..=arrived_no_later_than).contains(&first_received),
+            "the proposal waits with the time it arrived"
         );
         assert_eq!(
             responses(&node),
@@ -4596,6 +6040,10 @@ mod global_state_deferral {
             Some(1),
         );
         assert_eq!(node.signer.deferred_proposals.len(), 1);
+        assert_eq!(
+            node.signer.deferred_proposals[0].first_received, first_received,
+            "a re-send does not replace the time the proposal arrived"
+        );
         assert_eq!(responses(&node), 0);
 
         // The peer's update completes the global state: the proposal is judged in that pass.
