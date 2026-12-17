@@ -252,7 +252,7 @@ fn reproposed_block_is_signed_while_the_next_tenure_has_no_signed_block() {
 /// Test Assertion:
 /// - Every signer rejects the re-proposed X with `ConsensusHashMismatch`, naming tenure A as
 ///   the block's tenure and tenure B as the active one.
-/// - No signer pre-commits to or accepts X after the re-proposal, and the tip does not move.
+/// - No signer pre-commits to or accepts X after the re-proposal, and the tip stays in tenure B.
 fn reproposed_block_is_not_signed_after_the_next_tenure_has_a_signed_block() {
     if env::var("BITCOIND_TEST") != Ok("1".into()) {
         return;
@@ -333,10 +333,21 @@ fn reproposed_block_is_not_signed_after_the_next_tenure_has_a_signed_block() {
         }
     }
     assert_no_acceptance_of(&sighash_x, "after the re-proposal");
+    // The miner is still running and may extend tenure B in the meantime, so the tip is only
+    // required to stay on tenure B's chain, not to stand still.
+    let info_after = get_chain_info(&conf);
+    assert_ne!(
+        info_after.stacks_tip,
+        proposal_x.block.header.block_hash(),
+        "Block X must not become the tip on its re-proposal"
+    );
     assert_eq!(
-        get_chain_info(&conf).stacks_tip,
-        info_before.stacks_tip,
-        "The tip must not move on the re-proposal of block X"
+        info_after.stacks_tip_consensus_hash, tenure_b,
+        "The tip must stay in tenure B on the re-proposal of block X"
+    );
+    assert!(
+        info_after.stacks_tip_height >= info_before.stacks_tip_height,
+        "The tip must not move back on the re-proposal of block X"
     );
 
     signer_test.shutdown();
