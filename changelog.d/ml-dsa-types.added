@@ -1,0 +1,1 @@
+Added ML-DSA-44 (FIPS 204) key, signature, and scheme-tag types, a verifier, hedged signing, and the domain-separated block-acceptance digest to `stacks-common`, as building blocks for post-quantum signer signatures. Nothing outside the tests uses them yet.
