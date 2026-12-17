@@ -29,7 +29,7 @@ use zeroize::Zeroize as _;
 use zeroize::Zeroizing;
 
 use crate::codec::{read_next, write_next, Error as CodecError, StacksMessageCodec};
-use crate::util::hash::Sha512Trunc256Sum;
+use crate::util::hash::{to_hex, Sha512Trunc256Sum};
 
 /// Length of an encoded ML-DSA-44 public key.
 pub const ML_DSA_44_PUBLIC_KEY_LENGTH: usize = 1312;
@@ -69,7 +69,6 @@ impl StacksMessageCodec for PqSignatureScheme {
 /// agree with the parameter set.
 pub struct MlDsa44PublicKey(pub [u8; ML_DSA_44_PUBLIC_KEY_LENGTH]);
 impl_array_newtype!(MlDsa44PublicKey, u8, 1312);
-impl_array_hexstring_fmt!(MlDsa44PublicKey);
 impl_byte_array_newtype!(MlDsa44PublicKey, u8, 1312);
 impl_byte_array_serde!(MlDsa44PublicKey);
 crate::impl_byte_array_message_codec!(MlDsa44PublicKey, ML_DSA_44_PUBLIC_KEY_LENGTH);
@@ -79,10 +78,36 @@ crate::impl_byte_array_message_codec!(MlDsa44PublicKey, ML_DSA_44_PUBLIC_KEY_LEN
 /// and then fails [`MlDsa44PublicKey::verify`], like any other invalid signature.
 pub struct MlDsa44Signature(pub [u8; ML_DSA_44_SIGNATURE_LENGTH]);
 impl_array_newtype!(MlDsa44Signature, u8, 2420);
-impl_array_hexstring_fmt!(MlDsa44Signature);
 impl_byte_array_newtype!(MlDsa44Signature, u8, 2420);
 impl_byte_array_serde!(MlDsa44Signature);
 crate::impl_byte_array_message_codec!(MlDsa44Signature, ML_DSA_44_SIGNATURE_LENGTH);
+
+/// Number of leading bytes that `Debug` prints for a public key or signature.
+const DEBUG_PREFIX_BYTES: usize = 8;
+
+/// Write `name(<first DEBUG_PREFIX_BYTES bytes in hex>…)`.
+fn fmt_debug_prefix(name: &str, bytes: &[u8], f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    let prefix = bytes.get(..DEBUG_PREFIX_BYTES).unwrap_or(bytes);
+    write!(f, "{name}({}…)", to_hex(prefix))
+}
+
+/// `Debug` prints only the first bytes: the full key is 2,624 hex characters, and structures
+/// that hold keys and signatures are logged with `{:?}`. `Display`, `to_hex`, and serde give
+/// the full encoding.
+impl std::fmt::Debug for MlDsa44PublicKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        fmt_debug_prefix("MlDsa44PublicKey", &self.0, f)
+    }
+}
+
+/// `Debug` prints only the first bytes: the full signature is 4,840 hex characters, and
+/// structures that hold signatures are logged with `{:?}`. `Display`, `to_hex`, and serde give
+/// the full encoding.
+impl std::fmt::Debug for MlDsa44Signature {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        fmt_debug_prefix("MlDsa44Signature", &self.0, f)
+    }
+}
 
 impl MlDsa44PublicKey {
     /// The public key of `privk`.

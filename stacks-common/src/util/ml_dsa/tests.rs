@@ -206,6 +206,32 @@ fn private_key_debug_is_redacted() {
 }
 
 #[test]
+fn debug_prints_a_short_prefix() {
+    let privk = MlDsa44PrivateKey::from_seed(&test_seed(7));
+    let pubk = MlDsa44PublicKey::from_private(&privk);
+    let signature = sign_deterministic(&privk, b"debug");
+
+    let debug = format!("{pubk:?}");
+    assert_eq!(
+        debug,
+        format!("MlDsa44PublicKey({}…)", &pubk.to_hex()[..16])
+    );
+    let debug = format!("{signature:?}");
+    assert_eq!(
+        debug,
+        format!("MlDsa44Signature({}…)", &signature.to_hex()[..16])
+    );
+    assert!(debug.len() < 64, "{debug}");
+    // A structure that holds one stays short too.
+    assert!(format!("{:?}", Some((pubk.clone(), signature.clone()))).len() < 128);
+
+    // `Display` and hex are the full encoding.
+    assert_eq!(pubk.to_string().len(), 2 * ML_DSA_44_PUBLIC_KEY_LENGTH);
+    assert_eq!(signature.to_string(), signature.to_hex());
+    assert_eq!(signature.to_hex().len(), 2 * ML_DSA_44_SIGNATURE_LENGTH);
+}
+
+#[test]
 fn scheme_codec() {
     assert_eq!(PqSignatureScheme::MlDsa44.serialize_to_vec(), vec![1]);
     assert_eq!(
