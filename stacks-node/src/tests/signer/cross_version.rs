@@ -113,7 +113,7 @@ use crate::tests::signer::v0::{
     SbtcRegistryStub,
 };
 use crate::tests::signer::SignerTest;
-use crate::tests::{self};
+use crate::tests::{self, gen_random_port};
 
 /// Environment variable naming the baseline `stacks-signer` binary.
 pub const BASELINE_SIGNER_BIN_ENV: &str = "STACKS_SIGNER_BASELINE_BIN";
@@ -1349,8 +1349,8 @@ fn process_node_scenario(miner: bool, upgrade: bool, baseline_signers: bool) {
     boot_to_shared_epoch(&harness);
     let mut config = harness.running_nodes.conf.clone();
     config.node.working_dir.push_str("-baseline");
-    config.node.rpc_bind = "127.0.0.1:30510".into();
-    config.node.p2p_bind = "127.0.0.1:30511".into();
+    config.node.rpc_bind = format!("127.0.0.1:{}", gen_random_port());
+    config.node.p2p_bind = format!("127.0.0.1:{}", gen_random_port());
     config.node.p2p_address = config.node.p2p_bind.clone();
     config.node.data_url = format!("http://{}", config.node.rpc_bind);
     config.node.seed = seed.clone();

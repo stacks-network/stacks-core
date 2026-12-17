@@ -112,6 +112,9 @@ fn reorg_attempts_count_towards_miner_validity() {
         |config| {
             config.block_proposal_timeout = block_proposal_timeout;
             config.reorg_attempts_activity_timeout = reorg_attempts_activity_timeout;
+            // Block N stays in validation well into tenure B, longer than the default window
+            // in which a parent-tenure block may still complete.
+            config.tenure_last_block_proposal_timeout = Duration::from_secs(1800);
         },
         |_| {},
         None,
@@ -3290,11 +3293,18 @@ fn reorg_locally_accepted_blocks_across_tenures_succeeds() {
     TEST_SIGNERS_SKIP_BLOCK_RESPONSE_BROADCAST.set(Vec::new());
     TEST_MINE_SKIP.set(false);
 
-    let block_n_1_prime =
-        wait_for_block_pushed_and_tip(30, info_before.stacks_tip_height + 1, &miner_pk, || {
-            signer_test.get_peer_info().stacks_tip
-        })
-        .expect("Timed out waiting for block N+1' to be mined");
+    // Every signer pre-committed N+1 in the previous tenure and none has abandoned it, so they
+    // hold N+1' for the exclusivity window before pre-committing it.
+    let exclusivity_window_secs = signer_test.signer_configs[0]
+        .pre_commit_exclusivity_timeout
+        .as_secs();
+    let block_n_1_prime = wait_for_block_pushed_and_tip(
+        exclusivity_window_secs + 30,
+        info_before.stacks_tip_height + 1,
+        &miner_pk,
+        || signer_test.get_peer_info().stacks_tip,
+    )
+    .expect("Timed out waiting for block N+1' to be mined");
     assert_ne!(
         block_n_1_prime.header.signer_signature_hash(),
         block_n_1_proposal.header.signer_signature_hash()
@@ -3471,6 +3481,9 @@ fn bitcoin_reorg_extended_tenure() {
         return;
     }
     let num_signers = 5;
+    // Bound by the test proxies below, which forward to bitcoind's own ports.
+    let btc_rpc_proxy_port = gen_random_port();
+    let btc_p2p_proxy_port = gen_random_port();
 
     let mut miners = MultipleMinerTest::new_with_signer_dist(
         num_signers,
@@ -3484,8 +3497,8 @@ fn bitcoin_reorg_extended_tenure() {
         |config| {
             // we will interpose with the testproxy on the second node's bitcoind
             //  connection, so that we can shut off communication before the reorg.
-            config.burnchain.rpc_port = 28132;
-            config.burnchain.peer_port = 28133;
+            config.burnchain.rpc_port = btc_rpc_proxy_port;
+            config.burnchain.peer_port = btc_p2p_proxy_port;
         },
         |signer_port| {
             // only put 1 out of 5 signers on the second node.
@@ -3502,13 +3515,13 @@ fn bitcoin_reorg_extended_tenure() {
 
     let (conf_1, _conf_2) = miners.get_node_configs();
     let btc_p2p_proxy = TestProxy {
-        bind_port: 28133,
+        bind_port: btc_p2p_proxy_port,
         forward_port: conf_1.burnchain.peer_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
     };
     let btc_rpc_proxy = TestProxy {
-        bind_port: 28132,
+        bind_port: btc_rpc_proxy_port,
         forward_port: conf_1.burnchain.rpc_port,
         drop_control: Arc::new(Mutex::new(false)),
         keep_running: Arc::new(Mutex::new(true)),
@@ -4717,7 +4730,12 @@ fn new_tenure_while_validating_previous_scenario() {
     let signer_test: SignerTest<SpawnedSigner> = SignerTest::new_with_config_modifications(
         num_signers,
         vec![(sender_addr, send_amt + send_fee)],
-        |_| {},
+        |config| {
+            // Tenure A's block is held in validation for 30 seconds across the tenure change,
+            // which would exhaust the default window in which a parent-tenure block may still
+            // complete.
+            config.tenure_last_block_proposal_timeout = Duration::from_secs(1800);
+        },
         |_| {},
         None,
         None,

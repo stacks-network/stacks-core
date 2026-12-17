@@ -359,6 +359,7 @@ fn tenure_forking_info_still_emits_nakamoto_blocks_key() {
         consensus_hash: ConsensusHash([0x44; 20]),
         was_sortition: true,
         first_block_mined: None,
+        stacks_tip_height: None,
         nakamoto_blocks: None,
     };
 
@@ -384,4 +385,7 @@ fn tenure_forking_info_still_emits_nakamoto_blocks_key() {
         "a response omitting nakamoto_blocks must deserialize, so the field can be dropped later",
     );
     assert!(parsed.nakamoto_blocks.is_none());
+    // The same response is what a node built before `stacks_tip_height` existed sends: the
+    // missing height must read as unreported, not fail the whole fork-info response.
+    assert!(parsed.stacks_tip_height.is_none());
 }

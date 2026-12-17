@@ -51,6 +51,9 @@ fn test_simple_buff_to_int_le() {
     let good3_expected = Value::Int(256);
     assert_eq!(good3_expected, execute_v2(good3_test).unwrap().unwrap());
 
+    let empty = execute_v2("(buff-to-int-le 0x)").unwrap().unwrap();
+    assert_eq!(Value::Int(0), empty);
+
     // Wrong number of arguments.
     let bad_wrong_number_test =
         "(buff-to-int-le \"not-needed\" 0xfffffffffffffffffffffffffffffffe)";
@@ -109,6 +112,9 @@ fn test_simple_buff_to_uint_le() {
     let good3_expected = Value::UInt(256);
     assert_eq!(good3_expected, execute_v2(good3_test).unwrap().unwrap());
 
+    let empty = execute_v2("(buff-to-uint-le 0x)").unwrap().unwrap();
+    assert_eq!(Value::UInt(0), empty);
+
     // Wrong number of arguments.
     let bad_wrong_number_test =
         "(buff-to-uint-le \"not-needed\" 0xfffffffffffffffffffffffffffffffe)";
@@ -153,8 +159,8 @@ fn test_simple_buff_to_uint_le() {
 #[test]
 fn test_simple_buff_to_int_be() {
     // For big-endian, 0100 at the end should be interpreted as least significant bits.
-    let good1_test = "(buff-to-uint-be 0x00000000000000000000000000000100)";
-    let good1_expected = Value::UInt(256);
+    let good1_test = "(buff-to-int-be 0x00000000000000000000000000000100)";
+    let good1_expected = Value::Int(256);
     assert_eq!(good1_expected, execute_v2(good1_test).unwrap().unwrap());
 
     // For signed conversion, all ff's should be negative.
@@ -166,6 +172,9 @@ fn test_simple_buff_to_int_be() {
     let good3_test = "(buff-to-int-be 0x0100)";
     let good3_expected = Value::Int(256);
     assert_eq!(good3_expected, execute_v2(good3_test).unwrap().unwrap());
+
+    let empty = execute_v2("(buff-to-int-be 0x)").unwrap().unwrap();
+    assert_eq!(Value::Int(0), empty);
 
     // Wrong number of arguments.
     let bad_wrong_number_test =
@@ -224,6 +233,9 @@ fn test_simple_buff_to_uint_be() {
     let good3_test = "(buff-to-uint-be 0x0100)";
     let good3_expected = Value::UInt(256);
     assert_eq!(good3_expected, execute_v2(good3_test).unwrap().unwrap());
+
+    let empty = execute_v2("(buff-to-uint-be 0x)").unwrap().unwrap();
+    assert_eq!(Value::UInt(0), empty);
 
     // Wrong number of arguments.
     let bad_wrong_number_test =
