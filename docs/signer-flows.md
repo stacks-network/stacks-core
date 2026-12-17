@@ -928,7 +928,7 @@ the point.**
   whichever tip it was resolved for. `None` there means "never resolved
   anything" — a signer that just started — which is the only case where holding
   the prior cycle open is the right default. Without that tolerance every burn
-  block would rebuild the long-retired prior cycle's signer (three node RPCs and
+  block would rebuild the long-retired prior cycle's signer (four node RPCs and
   a fresh `Signer`) only for the resolved answer to retire it again in the same
   pass.
 
