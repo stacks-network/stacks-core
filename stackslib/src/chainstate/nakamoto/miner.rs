@@ -834,9 +834,15 @@ impl BlockBuilder for NakamotoBlockBuilder {
         if let Some(parent_header) = &self.parent_header {
             let mut total_tenure_size = block_size;
 
+            // A block that carries a tenure change or tenure extend starts a new count, as the
+            // stored total does (see `NakamotoChainState::advance_tip`). The tenure tx is always
+            // the block's first. Without this, a tenure at the limit could not be extended: the
+            // extend tx itself would not fit.
+            let first_tx = self.txs.first().unwrap_or(tx);
+            let starts_new_count = matches!(first_tx.payload, TransactionPayload::TenureChange(..));
+
             // if we are in the same tenure of the parent, accumulate the parent total_tenure_size
-            // note that total_tenure_size is reset whenever a new tenure extend happens
-            if parent_header.consensus_hash == self.header.consensus_hash {
+            if !starts_new_count && parent_header.consensus_hash == self.header.consensus_hash {
                 total_tenure_size += parent_header.total_tenure_size;
             }
 
