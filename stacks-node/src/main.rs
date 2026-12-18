@@ -247,10 +247,17 @@ fn cli_get_miner_spend(
                 )
             } else {
                 // look at the current spends
+                let Ok(burnchain_db) = burnchain
+                    .open_burnchain_db(false)
+                    .inspect_err(|e| warn!("Failed to open burnchain DB: {e:?}"))
+                else {
+                    return 0.0;
+                };
                 let Ok(unconfirmed_burn_dist) = miner_stats
                     .get_unconfirmed_burn_distribution(
                         &burnchain,
                         &sortdb,
+                        &burnchain_db,
                         &active_miners_and_commits,
                         unconfirmed_block_commits,
                         &commit_outs,
