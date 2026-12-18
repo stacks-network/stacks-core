@@ -332,6 +332,10 @@ pub struct TransactionSkipped {
     pub tx: StacksTransaction,
     /// This error is the reason the transaction was skipped (ex: BlockTooBigError)
     pub error: Error,
+    /// What the transaction consumed, if it was run before it was skipped. If it was skipped
+    /// because the run exceeded the cost budget, this is what it had consumed when it was
+    /// stopped, and completing that run would have cost at least this much.
+    pub measured_cost: Option<ExecutionCost>,
 }
 
 /// Represents a transaction that is problematic and should be dropped.
@@ -532,6 +536,7 @@ impl TransactionResult {
         TransactionResult::Skipped(TransactionSkipped {
             tx: transaction.clone(),
             error,
+            measured_cost: None,
         })
     }
 
@@ -545,6 +550,23 @@ impl TransactionResult {
         TransactionResult::Skipped(TransactionSkipped {
             tx: transaction.clone(),
             error,
+            measured_cost: None,
+        })
+    }
+
+    /// Creates a `TransactionResult` backed by `TransactionSkipped`, for a transaction that was
+    /// run before it was skipped. `measured_cost` is what it consumed in that run.
+    /// This method logs "transaction skipped" as a side effect.
+    pub fn skipped_after_execution(
+        transaction: &StacksTransaction,
+        error: Error,
+        measured_cost: Option<ExecutionCost>,
+    ) -> TransactionResult {
+        Self::log_transaction_skipped(transaction, &error);
+        TransactionResult::Skipped(TransactionSkipped {
+            tx: transaction.clone(),
+            error,
+            measured_cost,
         })
     }
 
@@ -578,7 +600,7 @@ impl TransactionResult {
                     error: BoundedErrorString::from_display(error),
                 })
             }
-            TransactionResult::Skipped(TransactionSkipped { tx, error }) => {
+            TransactionResult::Skipped(TransactionSkipped { tx, error, .. }) => {
                 TransactionEvent::Skipped(TransactionSkippedEvent {
                     txid: tx.txid(),
                     error: BoundedErrorString::from_display(error),
@@ -2610,6 +2632,7 @@ fn select_and_apply_transactions_from_mempool<B: BlockBuilder>(
     let mut invalidated_txs = vec![];
     let mut to_drop_and_blacklist = vec![];
     let mut update_timings = vec![];
+    let mut update_measured_costs = vec![];
 
     let deadline = ts_start + u128::from(max_miner_time_ms);
     let mut num_txs = 0;
@@ -2724,6 +2747,21 @@ fn select_and_apply_transactions_from_mempool<B: BlockBuilder>(
                 );
 
                 let result_event = tx_result.convert_to_event();
+                let measured_cost = match &tx_result {
+                    TransactionResult::Success(TransactionSuccess { receipt, .. }) => {
+                        Some(&receipt.execution_cost)
+                    }
+                    TransactionResult::Skipped(TransactionSkipped { measured_cost, .. }) => {
+                        measured_cost.as_ref()
+                    }
+                    // these either measured no cost, or drop the transaction from the mempool
+                    TransactionResult::ProcessingError(_) | TransactionResult::Problematic(_) => {
+                        None
+                    }
+                };
+                if let Some(measured_cost) = measured_cost {
+                    update_measured_costs.push((txinfo.tx.txid(), measured_cost.clone()));
+                }
                 match tx_result {
                     TransactionResult::Success(TransactionSuccess {
                         tx: _,
@@ -2831,6 +2869,13 @@ fn select_and_apply_transactions_from_mempool<B: BlockBuilder>(
             if let Err(e) = mempool.update_tx_time_estimates(&update_timings) {
                 warn!("Error while updating time estimates for mempool"; "err" => ?e);
             }
+        }
+
+        if !update_measured_costs.is_empty() {
+            if let Err(e) = mempool.update_tx_highest_measured_costs(&update_measured_costs) {
+                warn!("Error while updating measured costs for mempool"; "err" => ?e);
+            }
+            update_measured_costs.clear();
         }
 
         if !to_drop_and_blacklist.is_empty() {

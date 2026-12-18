@@ -70,6 +70,7 @@ use crate::chainstate::stacks::db::blocks::MAX_RECEIPT_SIZES;
 use crate::chainstate::stacks::db::{
     StacksAccount, StacksBlockHeaderTypes, StacksChainState, StacksHeaderInfo,
 };
+use crate::chainstate::stacks::events::BoundedErrorString;
 use crate::chainstate::stacks::miner::{
     BlockBuilder, BlockBuilderSettings, BlockLimitFunction, TransactionEvent,
     TransactionProblematic, TransactionResourceBudgets, TransactionResult, TransactionSkipped,
@@ -4012,7 +4013,8 @@ fn print_contract(functions: &[(&str, u64)]) -> String {
 /// later block. Whatever the receipt check decides, the block's cost and size are left as they
 /// were before the transaction ran. With the per-transaction limit at its default (equal to
 /// the block limit, as block validation uses it) only a receipt that is a whole block's worth
-/// on its own is problematic.
+/// on its own is problematic. The mempool walk records the cost of a transaction it skipped
+/// because its receipt did not fit.
 #[test]
 fn test_block_builder_rejects_oversized_receipts_without_charging_the_block() {
     let private_key = StacksPrivateKey::from_seed(&[0x51]);
@@ -4297,8 +4299,233 @@ fn test_block_builder_rejects_oversized_receipts_without_charging_the_block() {
     assert_eq!(events[0].txid(), &first.txid());
     assert_eq!(events[1].txid(), &skipped.txid());
     assert_eq!(events[2].txid(), &smaller.txid());
-    assert!(matches!(&events[0], TransactionEvent::Success(_)));
     assert!(matches!(&events[1], TransactionEvent::Skipped(_)));
     assert!(matches!(&events[2], TransactionEvent::Success(_)));
     tenure_tx.rollback_block();
+
+    // The skipped call ran to completion before its receipt was found not to fit, so the walk
+    // recorded its whole cost. The first call ran the same function and was included, so the
+    // recorded cost should be identical to the cost of that successful call.
+    let TransactionEvent::Success(first_success) = &events[0] else {
+        panic!("the first call must be included, got {:?}", &events[0]);
+    };
+    let skipped_costs = MemPoolDB::get_tx(mempool.conn(), &skipped.txid())
+        .unwrap()
+        .expect("The skipped call must stay in the mempool")
+        .metadata
+        .highest_measured_costs;
+    assert_eq!(
+        skipped_costs,
+        Some(first_success.execution_cost.clone()),
+        "the whole cost of a transaction skipped because its receipt did not fit must be recorded"
+    );
+}
+
+/// The mempool walk records the execution cost the miner measured for a transaction in the
+/// transaction's mempool entry, raising the highest costs measured for it so far. For a
+/// transaction that was included, that is its whole cost. For a transaction that was skipped
+/// because it exceeded the tenure's cost budget, it is what the transaction had consumed when it
+/// was stopped, whether the tenure is still open to contract calls (`BlockCostLimitError`) or
+/// not (`BlockTooBigError`).
+#[test]
+fn test_mempool_walk_records_measured_cost() {
+    let private_key = StacksPrivateKey::from_seed(&[0x53]);
+    let addr = StacksAddress::p2pkh(false, &StacksPublicKey::from_private(&private_key));
+    let (mut test_signers, test_stackers) = TestStacker::common_signing_set();
+    let mut peer = boot_nakamoto(
+        function_name!(),
+        vec![(addr.clone().into(), 1_000_000_000)],
+        &mut test_signers,
+        &test_stackers,
+        None,
+    );
+    peer.chain.mine_malleablized_blocks = false;
+
+    // `read-many` reads a data variable 32 * 32 = 1,024 times, which is between 5% and 10% of
+    // the tenure's read count budget.
+    let row = (0..32)
+        .map(|i| format!("u{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let code = format!(
+        "(define-data-var v uint u0)
+        (define-constant row (list {row}))
+        (define-private (read-one (i uint) (acc uint)) (+ acc (var-get v)))
+        (define-private (read-row (i uint) (acc uint)) (fold read-one row acc))
+        (define-public (read-many) (ok (fold read-row row u0)))"
+    );
+    let contract_name = ContractName::try_from("reader").unwrap();
+    let deploy_tx = make_contract(
+        &mut peer.chain.stacks_node.as_mut().unwrap().chainstate,
+        contract_name.clone(),
+        &code,
+        &private_key,
+        ClarityVersion::Clarity2,
+        0,
+        1_000,
+    );
+    peer.chain.mine_nakamoto_tenure();
+    peer.chain
+        .append_nakamoto_block_with_txs(&[deploy_tx])
+        .execution
+        .expect("Failed to deploy the reader contract");
+
+    let mut call = StacksTransaction::new(
+        TransactionVersion::Testnet,
+        TransactionAuth::from_p2pkh(&private_key).unwrap(),
+        TransactionPayload::ContractCall(TransactionContractCall {
+            address: addr,
+            contract_name,
+            function_name: ClarityName::try_from("read-many".to_string()).unwrap(),
+            function_args: vec![],
+        }),
+    );
+    call.chain_id = CHAIN_ID_TESTNET;
+    call.anchor_mode = TransactionAnchorMode::OnChainOnly;
+    call.post_condition_mode = TransactionPostConditionMode::Allow;
+    call.set_tx_fee(1_000);
+    call.auth.set_origin_nonce(1);
+    let mut signer = StacksTransactionSigner::new(&call);
+    signer.sign_origin(&private_key).unwrap();
+    let call = signer.get_tx().unwrap();
+
+    let sortdb = peer.chain.sortdb.as_ref().unwrap();
+    let (mut chainstate, _) = peer
+        .chain
+        .stacks_node
+        .as_ref()
+        .unwrap()
+        .chainstate
+        .reopen()
+        .unwrap();
+    let tip = NakamotoChainState::get_canonical_block_header(chainstate.db(), sortdb)
+        .unwrap()
+        .unwrap();
+    let burn_dbconn = sortdb.index_handle_at_tip();
+
+    let mut mempool = MemPoolDB::open_test(false, CHAIN_ID_TESTNET, &chainstate.root_path).unwrap();
+    mempool
+        .submit_raw(
+            &mut chainstate,
+            sortdb,
+            &tip.consensus_hash,
+            &tip.anchored_header.block_hash(),
+            call.serialize_to_vec(),
+            &ExecutionCost::max_value(),
+            &StacksEpochId::Epoch30,
+        )
+        .unwrap();
+    let recorded_costs = |mempool: &MemPoolDB| {
+        MemPoolDB::get_tx(mempool.conn(), &call.txid())
+            .unwrap()
+            .expect("The call must stay in the mempool")
+            .metadata
+            .highest_measured_costs
+    };
+    assert_eq!(
+        recorded_costs(&mempool),
+        None,
+        "a transaction the miner has not run yet must have no measured costs"
+    );
+
+    // Walk the mempool for an extension block of a tenure that has already used the given
+    // percentage of its read count budget. Nothing is committed. Returns the call's event,
+    // what the tenure had consumed, and the tenure's budget.
+    let mut walk = |read_count_percent_used: u64, mempool: &mut MemPoolDB| {
+        let mut builder = NakamotoBlockBuilder::new_for_mining(
+            &tip,
+            &tip.consensus_hash,
+            tip.anchored_header.total_burns(),
+            &NakamotoTenureInfo {
+                coinbase_tx: None,
+                tenure_change_tx: None,
+            },
+            1,
+            &BlockBuilderSettings::max_value(),
+        )
+        .unwrap();
+        let mut tenure_info = builder
+            .load_tenure_info(
+                &mut chainstate,
+                &burn_dbconn,
+                MinerTenureInfoCause::NoTenureChange,
+            )
+            .unwrap();
+        let mut tenure_tx = builder
+            .tenure_begin(&burn_dbconn, &mut tenure_info)
+            .unwrap();
+        let budget = tenure_tx.block_limit().unwrap();
+        let consumed = ExecutionCost {
+            read_count: budget.read_count / 100 * read_count_percent_used,
+            ..ExecutionCost::ZERO
+        };
+        tenure_tx.reset_cost(consumed.clone());
+
+        mempool.reset_mempool_caches().unwrap();
+        let mut settings = BlockBuilderSettings::max_value();
+        settings.mempool_settings.log_skipped_transactions = true;
+        let (_blocked, mut events) = StacksBlockBuilder::select_and_apply_transactions(
+            &mut tenure_tx,
+            &mut builder,
+            mempool,
+            tip.stacks_block_height,
+            &[],
+            settings,
+            None,
+        )
+        .unwrap();
+        tenure_tx.rollback_block();
+
+        assert_eq!(events.len(), 1, "the walk must consider only the call");
+        (events.remove(0), consumed, budget)
+    };
+
+    // With too little of the budget left, the call is stopped when it exceeds the budget, and
+    // what it had consumed by then is recorded. It gets further the more of the budget is left.
+    let mut highest_read_count = 0;
+    for (read_count_percent_used, expected_error) in [
+        (99, ChainstateError::BlockTooBigError),
+        (94, ChainstateError::BlockCostLimitError),
+    ] {
+        let (event, consumed, budget) = walk(read_count_percent_used, &mut mempool);
+        let TransactionEvent::Skipped(skipped) = event else {
+            panic!("the call must not fit with {read_count_percent_used}% of the read count budget used, got {event:?}");
+        };
+        assert_eq!(
+            skipped.error,
+            BoundedErrorString::from_display(&expected_error),
+            "wrong skip reason with {read_count_percent_used}% of the read count budget used"
+        );
+
+        let recorded = recorded_costs(&mempool).unwrap_or_else(|| {
+            panic!("the cost of a transaction skipped for {expected_error:?} must be recorded")
+        });
+        assert!(
+            recorded.read_count > highest_read_count,
+            "the cost of a transaction skipped for {expected_error:?} must raise the recorded read count {highest_read_count}, got {recorded}"
+        );
+        highest_read_count = recorded.read_count;
+        let mut consumed_with_call = consumed;
+        consumed_with_call.add(&recorded).unwrap();
+        assert!(
+            consumed_with_call.exceeds(&budget),
+            "the cost recorded for {expected_error:?} must not fit in what was left of the budget {budget}, got {recorded}"
+        );
+    }
+
+    // In an unused tenure, the call is included, and its whole cost is recorded.
+    let (event, _, _) = walk(0, &mut mempool);
+    let TransactionEvent::Success(success) = event else {
+        panic!("the call must fit in an unused tenure, got {event:?}");
+    };
+    let whole_cost = success.execution_cost;
+    assert!(
+        whole_cost.read_count > highest_read_count,
+        "the included call must have read more than when it was stopped, got {whole_cost}"
+    );
+    assert_eq!(
+        recorded_costs(&mempool),
+        Some(whole_cost),
+        "the cost of an included transaction must be recorded"
+    );
 }
