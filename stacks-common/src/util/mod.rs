@@ -25,6 +25,7 @@ pub mod db;
 pub mod ed25519;
 pub mod hash;
 pub mod lru_cache;
+pub mod ml_dsa;
 pub mod pair;
 pub mod pipe;
 pub mod retry;
