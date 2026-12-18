@@ -37,6 +37,10 @@ test('v2 is registered directly with pox-5', () => {
   expect(rov(pox5.getSignerInfo(signerManagerV2.identifier))).not.toBeNull();
 });
 
+test('get-version returns u2', () => {
+  expect(rov(signerManagerV2.getVersion())).toBe(2n);
+});
+
 test('staking with payout-config calldata stores the config', () => {
   const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 5000n });
   txOk(stake(payoutConfigCalldata(config)), alice);
