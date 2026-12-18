@@ -337,52 +337,53 @@ macro_rules! check_match {
 ///  how the deserialization loop's current object is to be handled once it is
 ///  deserialized: i.e., is the object the top-level object for the serialization
 ///  or is it an entry in a composite type (e.g., a list or tuple)?
-enum DeserializeStackItem {
+enum DeserializeStackItem<'a> {
     List {
         items: Vec<Value>,
         expected_len: u32,
-        expected_type: Option<ListTypeData>,
+        expected_type: Option<&'a ListTypeData>,
     },
     Tuple {
         items: Vec<(ClarityName, Value)>,
         expected_len: u64,
         processed_entries: u64,
-        expected_type: Option<TupleTypeSignature>,
+        expected_type: Option<&'a TupleTypeSignature>,
         next_name: ClarityName,
         next_sanitize: bool,
     },
     OptionSome {
-        inner_expected_type: Option<TypeSignature>,
+        inner_expected_type: Option<&'a TypeSignature>,
     },
     ResponseOk {
-        inner_expected_type: Option<TypeSignature>,
+        inner_expected_type: Option<&'a TypeSignature>,
     },
     ResponseErr {
-        inner_expected_type: Option<TypeSignature>,
+        inner_expected_type: Option<&'a TypeSignature>,
     },
     TopLevel {
-        expected_type: Option<TypeSignature>,
+        expected_type: Option<&'a TypeSignature>,
     },
 }
 
-impl DeserializeStackItem {
+impl<'a> DeserializeStackItem<'a> {
     /// What is the expected type for the child of this deserialization stack item?
     ///
     /// Returns `None` if this stack item either doesn't have an expected type, or the
     ///   next child is going to be sanitized/elided.
     ///
-    /// Returns a reference.
-    fn next_expected_type(&self) -> Result<Option<&TypeSignature>, SerializationError> {
+    /// The reference borrows from the caller's type, not from this item, so
+    ///   the deserializer stack can change while it is in use.
+    fn next_expected_type(&self) -> Result<Option<&'a TypeSignature>, SerializationError> {
         match self {
             DeserializeStackItem::List { expected_type, .. } => {
-                Ok(expected_type.as_ref().map(|lt| lt.get_list_item_type()))
+                Ok(expected_type.map(|lt| lt.get_list_item_type()))
             }
             DeserializeStackItem::Tuple {
                 expected_type,
                 next_name,
                 next_sanitize,
                 ..
-            } => match expected_type {
+            } => match *expected_type {
                 None => Ok(None),
                 Some(some_tuple) => {
                     // if we're sanitizing this tuple, and the `next_name` field is to be
@@ -400,14 +401,14 @@ impl DeserializeStackItem {
             },
             DeserializeStackItem::OptionSome {
                 inner_expected_type,
-            } => Ok(inner_expected_type.as_ref()),
+            } => Ok(*inner_expected_type),
             DeserializeStackItem::ResponseOk {
                 inner_expected_type,
-            } => Ok(inner_expected_type.as_ref()),
+            } => Ok(*inner_expected_type),
             DeserializeStackItem::ResponseErr {
                 inner_expected_type,
-            } => Ok(inner_expected_type.as_ref()),
-            DeserializeStackItem::TopLevel { expected_type } => Ok(expected_type.as_ref()),
+            } => Ok(*inner_expected_type),
+            DeserializeStackItem::TopLevel { expected_type } => Ok(*expected_type),
         }
     }
 }
@@ -625,7 +626,7 @@ impl Value {
         use super::Value::*;
 
         let mut stack = vec![DeserializeStackItem::TopLevel {
-            expected_type: top_expected_type.cloned(),
+            expected_type: top_expected_type,
         }];
 
         while !stack.is_empty() {
@@ -729,11 +730,11 @@ impl Value {
 
                     let stack_item = if committed {
                         DeserializeStackItem::ResponseOk {
-                            inner_expected_type: expect_contained_type.cloned(),
+                            inner_expected_type: expect_contained_type,
                         }
                     } else {
                         DeserializeStackItem::ResponseErr {
-                            inner_expected_type: expect_contained_type.cloned(),
+                            inner_expected_type: expect_contained_type,
                         }
                     };
 
@@ -759,7 +760,7 @@ impl Value {
                     };
 
                     let stack_item = DeserializeStackItem::OptionSome {
-                        inner_expected_type: expect_contained_type.cloned(),
+                        inner_expected_type: expect_contained_type,
                     };
 
                     stack.push(stack_item);
@@ -800,7 +801,7 @@ impl Value {
                         let stack_item = DeserializeStackItem::List {
                             items,
                             expected_len: len,
-                            expected_type: list_type.cloned(),
+                            expected_type: list_type,
                         };
 
                         stack.push(stack_item);
@@ -879,7 +880,7 @@ impl Value {
                             items,
                             expected_len,
                             processed_entries: 0,
-                            expected_type: tuple_type.cloned(),
+                            expected_type: tuple_type,
                             next_name: first_key,
                             next_sanitize,
                         };
@@ -999,7 +1000,7 @@ impl Value {
                                 Value::list_with_type(
                                     &DESERIALIZATION_TYPE_CHECK_EPOCH,
                                     items,
-                                    list_type,
+                                    list_type.clone(),
                                 )
                                 .map_err(|_| "Illegal list type")?
                             } else {
@@ -1052,13 +1053,13 @@ impl Value {
                             let finished_tuple = if let Some(tuple_type) = expected_type {
                                 if items.len() != tuple_type.len() as usize {
                                     return Err(SerializationError::DeserializeExpected(Box::new(
-                                        TypeSignature::TupleType(tuple_type),
+                                        TypeSignature::TupleType(tuple_type.clone()),
                                     )));
                                 }
                                 TupleData::from_data_typed(
                                     &DESERIALIZATION_TYPE_CHECK_EPOCH,
                                     items,
-                                    &tuple_type,
+                                    tuple_type,
                                     behavior,
                                 )
                                 .map_err(|_| "Illegal tuple type")
@@ -1083,7 +1084,6 @@ impl Value {
                             let key = ClarityName::deserialize_read(r)?;
                             *next_sanitize = sanitize
                                 && expected_type
-                                    .as_ref()
                                     .map(|tt| tt.field_type(&key).is_none())
                                     .unwrap_or(false);
                             let name = std::mem::replace(next_name, key);

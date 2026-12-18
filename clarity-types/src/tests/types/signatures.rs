@@ -1959,3 +1959,110 @@ fn test_tuple_type_signature_shallow_merge_overrides_field_type() {
     assert_eq!(expected, merged);
     assert_eq!(expected.size(), merged.size());
 }
+
+fn callable_principal_type(contract: &str) -> TypeSignature {
+    TypeSignature::CallableType(callable_principal_subtype(contract))
+}
+
+fn callable_trait_type(contract: &str, name: &str) -> TypeSignature {
+    TypeSignature::CallableType(callable_trait_subtype(contract, name))
+}
+
+fn principal_union() -> TypeSignature {
+    list_union_type(vec![
+        callable_principal_subtype("foo"),
+        callable_principal_subtype("bar"),
+    ])
+}
+
+fn trait_union() -> TypeSignature {
+    list_union_type(vec![callable_trait_subtype("foo", "t")])
+}
+
+/// `concretize` rewrites only the type it is called on: nested types are
+/// left for the caller to concretize.
+#[rstest]
+#[case::uint(UIntType, Ok(UIntType))]
+#[case::list(
+    TypeSignature::list_of(UIntType, 2).unwrap(),
+    Ok(TypeSignature::list_of(UIntType, 2).unwrap())
+)]
+#[case::trait_type(callable_trait_type("foo", "t"), Ok(callable_trait_type("foo", "t")))]
+#[case::callable_principal(callable_principal_type("foo"), Ok(TypeSignature::PrincipalType))]
+#[case::principal_union(principal_union(), Ok(TypeSignature::PrincipalType))]
+#[case::trait_union(
+    trait_union(),
+    Err(ClarityTypeError::TypeMismatch(
+        Box::new(TypeSignature::PrincipalType),
+        Box::new(callable_trait_type("foo", "t")),
+    ))
+)]
+#[case::nested_callable_principal(
+    TypeSignature::list_of(callable_principal_type("foo"), 2).unwrap(),
+    Ok(TypeSignature::list_of(callable_principal_type("foo"), 2).unwrap())
+)]
+fn test_concretize(
+    #[case] input: TypeSignature,
+    #[case] want: Result<TypeSignature, ClarityTypeError>,
+) {
+    assert_eq!(input.concretize(), want);
+}
+
+/// From Epoch 2.1, `admits_type` concretizes the admitted type at every
+/// level, and a type that fails to concretize is not admitted.
+#[rstest]
+#[case::callable_principal(TypeSignature::PrincipalType, callable_principal_type("foo"), Ok(true))]
+#[case::principal_union(TypeSignature::PrincipalType, principal_union(), Ok(true))]
+#[case::trait_union(callable_trait_type("foo", "t"), trait_union(), Ok(false))]
+#[case::same_trait(
+    callable_trait_type("foo", "t"),
+    callable_trait_type("foo", "t"),
+    Ok(true)
+)]
+#[case::other_trait(
+    callable_trait_type("foo", "t"),
+    callable_trait_type("foo", "u"),
+    Ok(false)
+)]
+#[case::callable_principal_as_uint(UIntType, callable_principal_type("foo"), Ok(false))]
+#[case::in_list(
+    TypeSignature::list_of(TypeSignature::PrincipalType, 2).unwrap(),
+    TypeSignature::list_of(callable_principal_type("foo"), 2).unwrap(),
+    Ok(true)
+)]
+#[case::in_optional(
+    TypeSignature::new_option(TypeSignature::PrincipalType).unwrap(),
+    TypeSignature::new_option(principal_union()).unwrap(),
+    Ok(true)
+)]
+#[case::in_response(
+    TypeSignature::new_response(TypeSignature::PrincipalType, UIntType).unwrap(),
+    TypeSignature::new_response(callable_principal_type("foo"), UIntType).unwrap(),
+    Ok(true)
+)]
+#[case::in_tuple(
+    tuple_type(vec![("a", TypeSignature::PrincipalType)]),
+    tuple_type(vec![("a", callable_principal_type("foo"))]),
+    Ok(true)
+)]
+#[case::trait_union_in_list(
+    TypeSignature::list_of(callable_trait_type("foo", "t"), 2).unwrap(),
+    TypeSignature::list_of(trait_union(), 2).unwrap(),
+    Ok(false)
+)]
+#[case::no_type_admits_nothing(
+    TypeSignature::NoType,
+    UIntType,
+    Err(ClarityTypeError::CouldNotDetermineType)
+)]
+#[case::no_type_and_trait_union(TypeSignature::NoType, trait_union(), Ok(false))]
+fn test_admits_type_concretizes_admitted_type(
+    #[case] admitting: TypeSignature,
+    #[case] admitted: TypeSignature,
+    #[case] want: Result<bool, ClarityTypeError>,
+) {
+    assert_eq!(
+        admitting.admits_type(&StacksEpochId::latest(), &admitted),
+        want
+    );
+}
