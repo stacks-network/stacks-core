@@ -192,6 +192,10 @@ impl SortitionData {
     /// tenure it already supersedes is not judged again in the event
     /// that the miner is a "fallback" miner for a subsequent
     /// sortition.
+    ///
+    /// A reorged tenure the node's chain has already overtaken (see
+    /// [`Self::node_chain_has_overtaken`]) is neither judged nor recorded: this sortition
+    /// does not reorg it. Nothing makes that final, so it is observed again on every check.
     pub fn check_parent_tenure_choice(
         &self,
         signer_db: &mut SignerDb,
@@ -243,6 +247,12 @@ impl SortitionData {
                     "sortition_state.consensus_hash" => %self.consensus_hash,
                     "reorged_tenure_id" => %tenure.consensus_hash,
                 );
+                continue;
+            }
+
+            // The node's chain has already left this tenure behind, so this sortition does
+            // not reorg it: neither judge it nor record a permit for it.
+            if self.node_chain_has_overtaken(signer_db, tenure)? {
                 continue;
             }
 
@@ -331,6 +341,65 @@ impl SortitionData {
             self.record_superseded_tenure(signer_db, tenure);
         }
         Ok(true)
+    }
+
+    /// Whether the node's canonical Stacks chain has already overtaken `tenure`: none of its
+    /// blocks are on that chain, and the chain is taller than every block of `tenure` we know
+    /// to have been globally accepted.
+    ///
+    /// The reorg rules count what our signer db recorded about a tenure, whether or not its
+    /// blocks are still on the node's chain. Once that chain has moved past a tenure, those
+    /// records would otherwise refuse every later sortition whose miner builds on the chain
+    /// the node actually follows. Such a tenure is skipped rather than permitted: nothing is
+    /// recorded, so our signatures over its blocks still count in the signing-conflict checks.
+    ///
+    /// Each condition guards a different misreading:
+    /// * Only a tenure the node reports without a first block can qualify. The node reports
+    ///   that relative to its canonical tip, so a tenure with a block on the node's canonical
+    ///   chain is never skipped.
+    /// * That tip must be strictly taller than the tenure's highest globally accepted block.
+    ///   A node that simply has not processed those blocks yet also reports no first block,
+    ///   but then its tip is not past them. The node resolves a Nakamoto tenure's first
+    ///   block against the tip whose height it reports in the same entry, so the two always
+    ///   describe one chain. This relies on our record of the tenure's globally accepted blocks: a block
+    ///   that reached the group without us is not counted.
+    /// * A tenure with no globally accepted block recorded does not qualify: there is no
+    ///   height to compare, and the ordinary rules already handle it.
+    ///
+    /// A node that does not report its tip's height leaves the tenure to the ordinary rules.
+    fn node_chain_has_overtaken(
+        &self,
+        signer_db: &SignerDb,
+        tenure: &TenureForkingInfo,
+    ) -> Result<bool, SignerChainstateError> {
+        if tenure.first_block_mined.is_some() {
+            return Ok(false);
+        }
+        let Some(node_tip_height) = tenure.stacks_tip_height else {
+            debug!(
+                "Node did not report the tip height for a reorged tenure without blocks on its chain. Applying the ordinary reorg rules.";
+                "sortition_state.consensus_hash" => %self.consensus_hash,
+                "reorged_tenure_id" => %tenure.consensus_hash,
+            );
+            return Ok(false);
+        };
+        let Some(highest_accepted) =
+            signer_db.get_last_globally_accepted_block(&tenure.consensus_hash)?
+        else {
+            return Ok(false);
+        };
+        let highest_accepted_height = highest_accepted.block.header.chain_length;
+        let overtaken = node_tip_height > highest_accepted_height;
+        if overtaken {
+            info!(
+                "Reorged tenure has no blocks on the node's chain, which is already taller than its globally accepted blocks. Not counting it against this sortition.";
+                "sortition_state.consensus_hash" => %self.consensus_hash,
+                "overtaken_tenure_id" => %tenure.consensus_hash,
+                "highest_globally_accepted_height" => highest_accepted_height,
+                "node_tip_height" => node_tip_height,
+            );
+        }
+        Ok(overtaken)
     }
 
     /// Note that we have sanctioned `self`'s tenure replacing whatever `tenure` built, so a
