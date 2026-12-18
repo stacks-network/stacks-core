@@ -13,8 +13,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-//! ML-DSA-44 (FIPS 204) keys and signatures, implemented with the pure-Rust `ml-dsa` crate,
-//! for post-quantum signer signatures.
+//! ML-DSA-65 (FIPS 204) keys and signatures, implemented with the pure-Rust `ml-dsa` crate,
+//! for post-quantum signer signatures. ML-DSA-65 is security category 3: these signatures are
+//! meant to gate block acceptance, and the margin over ML-DSA-44 (category 2) costs about 0.9 kB
+//! per signature.
 //!
 //! Every signature uses the empty FIPS 204 context string. Domain separation is in the signed
 //! message instead (see [`signed_message_digest`]), so that any signing device or service can
@@ -22,7 +24,7 @@
 
 use std::io::{Read, Write};
 
-use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa44, Seed, Signature, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Seed, Signature, VerifyingKey};
 use sha2::{Digest, Sha512_256};
 use zeroize::Zeroize as _;
 #[cfg(feature = "rand")]
@@ -31,11 +33,11 @@ use zeroize::Zeroizing;
 use crate::codec::{read_next, write_next, Error as CodecError, StacksMessageCodec};
 use crate::util::hash::{to_hex, Sha512Trunc256Sum};
 
-/// Length of an encoded ML-DSA-44 public key.
-pub const ML_DSA_44_PUBLIC_KEY_LENGTH: usize = 1312;
+/// Length of an encoded ML-DSA-65 public key.
+pub const ML_DSA_65_PUBLIC_KEY_LENGTH: usize = 1952;
 
-/// Length of an encoded ML-DSA-44 signature.
-pub const ML_DSA_44_SIGNATURE_LENGTH: usize = 2420;
+/// Length of an encoded ML-DSA-65 signature.
+pub const ML_DSA_65_SIGNATURE_LENGTH: usize = 3309;
 
 /// Length of the seed an ML-DSA private key is derived from (FIPS 204 `ξ`).
 pub const ML_DSA_SEED_LENGTH: usize = 32;
@@ -44,8 +46,10 @@ define_u8_enum!(
 /// The post-quantum signature scheme of a key or signature, encoded as one byte so that a
 /// decoder knows the length of what follows. A decoder refuses any other value.
 PqSignatureScheme {
-    /// ML-DSA-44 (FIPS 204): 1,312-byte public keys and 2,420-byte signatures.
-    MlDsa44 = 1
+    /// ML-DSA-65 (FIPS 204, security category 3): 1,952-byte public keys and 3,309-byte
+    /// signatures. It is the first scheme, so it takes the first value; a later scheme gets a
+    /// new value and its own key and signature types.
+    MlDsa65 = 1
 });
 
 impl StacksMessageCodec for PqSignatureScheme {
@@ -61,26 +65,26 @@ impl StacksMessageCodec for PqSignatureScheme {
     }
 }
 
-/// An encoded ML-DSA-44 public key. Every 1,312-byte string decodes to a key (FIPS 204
+/// An encoded ML-DSA-65 public key. Every 1,952-byte string decodes to a key (FIPS 204
 /// `pkDecode` has no failure case), so the length is the only check.
 ///
 /// The macros below take the length as a literal because `impl_byte_array_newtype!` matches on
 /// it. The conversions to and from `ml-dsa`'s fixed-size arrays only compile if the lengths
 /// agree with the parameter set.
-pub struct MlDsa44PublicKey(pub [u8; ML_DSA_44_PUBLIC_KEY_LENGTH]);
-impl_array_newtype!(MlDsa44PublicKey, u8, 1312);
-impl_byte_array_newtype!(MlDsa44PublicKey, u8, 1312);
-impl_byte_array_serde!(MlDsa44PublicKey);
-crate::impl_byte_array_message_codec!(MlDsa44PublicKey, ML_DSA_44_PUBLIC_KEY_LENGTH);
+pub struct MlDsa65PublicKey(pub [u8; ML_DSA_65_PUBLIC_KEY_LENGTH]);
+impl_array_newtype!(MlDsa65PublicKey, u8, 1952);
+impl_byte_array_newtype!(MlDsa65PublicKey, u8, 1952);
+impl_byte_array_serde!(MlDsa65PublicKey);
+crate::impl_byte_array_message_codec!(MlDsa65PublicKey, ML_DSA_65_PUBLIC_KEY_LENGTH);
 
-/// An encoded ML-DSA-44 signature. Only its length is checked when it is built or decoded: a
+/// An encoded ML-DSA-65 signature. Only its length is checked when it is built or decoded: a
 /// signature whose contents are malformed (a bad hint encoding, `z` out of range) is decoded
-/// and then fails [`MlDsa44PublicKey::verify`], like any other invalid signature.
-pub struct MlDsa44Signature(pub [u8; ML_DSA_44_SIGNATURE_LENGTH]);
-impl_array_newtype!(MlDsa44Signature, u8, 2420);
-impl_byte_array_newtype!(MlDsa44Signature, u8, 2420);
-impl_byte_array_serde!(MlDsa44Signature);
-crate::impl_byte_array_message_codec!(MlDsa44Signature, ML_DSA_44_SIGNATURE_LENGTH);
+/// and then fails [`MlDsa65PublicKey::verify`], like any other invalid signature.
+pub struct MlDsa65Signature(pub [u8; ML_DSA_65_SIGNATURE_LENGTH]);
+impl_array_newtype!(MlDsa65Signature, u8, 3309);
+impl_byte_array_newtype!(MlDsa65Signature, u8, 3309);
+impl_byte_array_serde!(MlDsa65Signature);
+crate::impl_byte_array_message_codec!(MlDsa65Signature, ML_DSA_65_SIGNATURE_LENGTH);
 
 /// Number of leading bytes that `Debug` prints for a public key or signature.
 const DEBUG_PREFIX_BYTES: usize = 8;
@@ -91,34 +95,34 @@ fn fmt_debug_prefix(name: &str, bytes: &[u8], f: &mut std::fmt::Formatter) -> st
     write!(f, "{name}({}…)", to_hex(prefix))
 }
 
-/// `Debug` prints only the first bytes: the full key is 2,624 hex characters, and structures
+/// `Debug` prints only the first bytes: the full key is 3,904 hex characters, and structures
 /// that hold keys and signatures are logged with `{:?}`. `Display`, `to_hex`, and serde give
 /// the full encoding.
-impl std::fmt::Debug for MlDsa44PublicKey {
+impl std::fmt::Debug for MlDsa65PublicKey {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        fmt_debug_prefix("MlDsa44PublicKey", &self.0, f)
+        fmt_debug_prefix("MlDsa65PublicKey", &self.0, f)
     }
 }
 
-/// `Debug` prints only the first bytes: the full signature is 4,840 hex characters, and
+/// `Debug` prints only the first bytes: the full signature is 6,618 hex characters, and
 /// structures that hold signatures are logged with `{:?}`. `Display`, `to_hex`, and serde give
 /// the full encoding.
-impl std::fmt::Debug for MlDsa44Signature {
+impl std::fmt::Debug for MlDsa65Signature {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        fmt_debug_prefix("MlDsa44Signature", &self.0, f)
+        fmt_debug_prefix("MlDsa65Signature", &self.0, f)
     }
 }
 
-impl MlDsa44PublicKey {
+impl MlDsa65PublicKey {
     /// The public key of `privk`.
-    pub fn from_private(privk: &MlDsa44PrivateKey) -> MlDsa44PublicKey {
-        MlDsa44PublicKey(privk.key.verifying_key().encode().into())
+    pub fn from_private(privk: &MlDsa65PrivateKey) -> MlDsa65PublicKey {
+        MlDsa65PublicKey(privk.key.verifying_key().encode().into())
     }
 
     /// Verify `signature` over `message` with the empty context string (FIPS 204 `ML-DSA.Verify`).
     /// Returns false for any signature that does not verify, malformed ones included; never
     /// panics.
-    pub fn verify(&self, message: &[u8], signature: &MlDsa44Signature) -> bool {
+    pub fn verify(&self, message: &[u8], signature: &MlDsa65Signature) -> bool {
         self.verify_with_context(message, &[], signature)
     }
 
@@ -127,62 +131,62 @@ impl MlDsa44PublicKey {
         &self,
         message: &[u8],
         ctx: &[u8],
-        signature: &MlDsa44Signature,
+        signature: &MlDsa65Signature,
     ) -> bool {
-        let encoded_key = EncodedVerifyingKey::<MlDsa44>::from(self.0);
-        let key = VerifyingKey::<MlDsa44>::decode(&encoded_key);
-        let Ok(signature) = Signature::<MlDsa44>::try_from(&signature.0[..]) else {
+        let encoded_key = EncodedVerifyingKey::<MlDsa65>::from(self.0);
+        let key = VerifyingKey::<MlDsa65>::decode(&encoded_key);
+        let Ok(signature) = Signature::<MlDsa65>::try_from(&signature.0[..]) else {
             return false;
         };
         key.verify_with_context(message, ctx, &signature)
     }
 }
 
-/// An ML-DSA-44 private key, derived from a 32-byte seed (FIPS 204 `ML-DSA.KeyGen_internal`).
+/// An ML-DSA-65 private key, derived from a 32-byte seed (FIPS 204 `ML-DSA.KeyGen_internal`).
 /// The seed is not kept: whoever holds the seed holds the key. The expanded key this holds is
 /// zeroized when it is dropped (copies a move leaves on the stack are not), the seed copies made
 /// here are zeroized before returning, and `Debug` does not print the key.
 #[derive(Debug, Clone)]
-pub struct MlDsa44PrivateKey {
-    key: ExpandedSigningKey<MlDsa44>,
+pub struct MlDsa65PrivateKey {
+    key: ExpandedSigningKey<MlDsa65>,
 }
 
-impl MlDsa44PrivateKey {
+impl MlDsa65PrivateKey {
     /// Derive the private key from its seed.
-    pub fn from_seed(seed: &[u8; ML_DSA_SEED_LENGTH]) -> MlDsa44PrivateKey {
+    pub fn from_seed(seed: &[u8; ML_DSA_SEED_LENGTH]) -> MlDsa65PrivateKey {
         let mut xi: Seed = (*seed).into();
         let key = ExpandedSigningKey::from_seed(&xi);
         xi.zeroize();
-        MlDsa44PrivateKey { key }
+        MlDsa65PrivateKey { key }
     }
 
     /// Derive the private key from a seed given as a byte slice, which must be 32 bytes long.
-    pub fn from_slice(seed: &[u8]) -> Result<MlDsa44PrivateKey, &'static str> {
+    pub fn from_slice(seed: &[u8]) -> Result<MlDsa65PrivateKey, &'static str> {
         let seed: &[u8; ML_DSA_SEED_LENGTH] = seed
             .try_into()
             .map_err(|_| "Invalid ML-DSA seed: length must be 32 bytes")?;
-        Ok(MlDsa44PrivateKey::from_seed(seed))
+        Ok(MlDsa65PrivateKey::from_seed(seed))
     }
 
     /// Generate a new private key from a random seed.
     #[cfg(feature = "rand")]
-    pub fn random() -> MlDsa44PrivateKey {
+    pub fn random() -> MlDsa65PrivateKey {
         use rand::RngCore as _;
         let mut seed = Zeroizing::new([0u8; ML_DSA_SEED_LENGTH]);
         rand::thread_rng().fill_bytes(seed.as_mut());
-        MlDsa44PrivateKey::from_seed(&seed)
+        MlDsa65PrivateKey::from_seed(&seed)
     }
 
     /// Sign `message` with the empty context string, using hedged (randomized) signing: FIPS 204
     /// `ML-DSA.Sign` with fresh randomness for `rnd`, so that a fault or side channel in one
     /// signing run reveals less about the key than with deterministic signing.
     #[cfg(feature = "rand")]
-    pub fn sign(&self, message: &[u8]) -> Result<MlDsa44Signature, &'static str> {
+    pub fn sign(&self, message: &[u8]) -> Result<MlDsa65Signature, &'static str> {
         let signature = self
             .key
             .sign_randomized(message, &[], &mut rng::ThreadRng(rand::thread_rng()))
             .map_err(|_| "Failed to sign message")?;
-        Ok(MlDsa44Signature(signature.encode().into()))
+        Ok(MlDsa65Signature(signature.encode().into()))
     }
 }
 
