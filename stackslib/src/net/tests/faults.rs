@@ -34,7 +34,10 @@ fn is_connected(peer: &TestPeer, other: &TestPeer) -> bool {
         .is_some_and(|convo| convo.is_authenticated())
 }
 
-/// Step both peers until `done` holds.  Panics after `max_steps`.
+/// Step both peers until `done` holds.  Panics if it still doesn't after `max_steps`.
+///
+/// This is for conditions the peers reach by exchanging messages, such as connecting or reacting
+/// to a reset, which take a bounded number of steps however fast each step is.
 fn step_until<F>(peer_1: &mut TestPeer, peer_2: &mut TestPeer, max_steps: usize, done: F)
 where
     F: Fn(&TestPeer, &TestPeer) -> bool,
@@ -46,7 +49,25 @@ where
         let _ = peer_1.step();
         let _ = peer_2.step();
     }
-    panic!("condition not reached after {max_steps} steps");
+    assert!(
+        done(peer_1, peer_2),
+        "condition not reached after {max_steps} steps"
+    );
+}
+
+/// Step both peers until `done` holds, however many steps that takes.
+///
+/// This is for conditions that wait on the peers' own timeouts.  Those run on real time, so the
+/// number of steps they take depends on how long each step takes, and a step limit could run out
+/// first.  The test's `with_timeout()` catches a condition that never holds.
+fn step_until_timed_out<F>(peer_1: &mut TestPeer, peer_2: &mut TestPeer, done: F)
+where
+    F: Fn(&TestPeer, &TestPeer) -> bool,
+{
+    while !done(peer_1, peer_2) {
+        let _ = peer_1.step();
+        let _ = peer_2.step();
+    }
 }
 
 /// Two peers lose the network between them: their connection is reset, and new connections are
@@ -95,7 +116,7 @@ fn test_partition_and_heal() {
 /// own, from the missing replies, and drop it.
 #[test]
 fn test_silent_link_failure() {
-    with_timeout(600, || {
+    with_timeout(120, || {
         let net = MemoryNetwork::new();
         let mut configs = [
             memory_peer_config(function_name!(), &net),
@@ -118,8 +139,8 @@ fn test_silent_link_failure() {
         // from now on, bytes vanish in both directions, but the connection stays open
         net.set_link(port_1, port_2, Link::Down);
 
-        // each step takes at most 100ms, so this is about a minute
-        step_until(&mut peer_1, &mut peer_2, 600, |peer_1, peer_2| {
+        // the peers drop each other once their heartbeat and request timeouts expire
+        step_until_timed_out(&mut peer_1, &mut peer_2, |peer_1, peer_2| {
             !is_connected(peer_1, peer_2) && peer_2.network.peers.is_empty()
         });
     })
