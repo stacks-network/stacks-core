@@ -1,1 +1,0 @@
-Ensure that a missed commit can only count during sortition processing if it is valid on the current burnchain fork.

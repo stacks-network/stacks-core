@@ -1,1 +1,0 @@
-Signer db pruning now considers only the heights of blocks that the node has validated or the signer set has accepted when deciding whether a tenure can be pruned.
