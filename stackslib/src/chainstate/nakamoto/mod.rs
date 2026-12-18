@@ -3712,7 +3712,11 @@ impl NakamotoChainState {
         let mut marf_values = vec![];
 
         // assume a new tenure (we will eventually add the parent accumulated size later)
-        let mut total_tenure_size = block_size;
+        //
+        // The tenure size counts transaction bytes only, as the block size limit does. The
+        // header is left out: its signer signatures depend on which signers answered first, and
+        // larger (e.g., post-quantum) signatures would otherwise end a tenure by themselves.
+        let mut total_tenure_size: u64 = new_block.txs.iter().map(|tx| tx.tx_len()).sum();
 
         if new_tenure {
             // make the coinbase height point to this tenure-start block

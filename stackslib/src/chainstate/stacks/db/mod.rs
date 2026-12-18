@@ -190,7 +190,8 @@ pub struct StacksHeaderInfo {
     /// The burnchain tip that is passed to Clarity while processing this block.
     /// This should always be `Some()` for Nakamoto blocks and `None` for 2.x blocks
     pub burn_view: Option<ConsensusHash>,
-    /// Total tenure size (reset at every tenure extend) in bytes
+    /// Total size in bytes of the transactions in this tenure up to this block (reset at every
+    /// tenure extend). Block headers, with their signer signatures, are not counted.
     /// Not consensus-critical (may differ between nodes)
     pub total_tenure_size: u64,
 }
