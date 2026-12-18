@@ -3433,7 +3433,9 @@ enum NonBlockingMinorityVariant {
     /// Signers pinned to protocol v1.
     FavourPrevMinerV1,
     /// Same as FavourPrevMinerV1 but with the latest signer protocol version.
-    /// ALL signers reject the extend and ALL accept the incoming miner's block.
+    /// ALL signers reject the extend. The minority, whose own view still names the prev
+    /// miner, rejects the incoming miner's first block, then capitulates to the agreed
+    /// view, after which ALL signers accept the incoming miner's next block.
     FavourPrevMiner,
 }
 
@@ -3730,32 +3732,36 @@ fn non_blocking_minority_configured_to_favour_test(variant: NonBlockingMinorityV
             })
             .expect("Miner 2's block N+1 was not mined");
 
-        if matches!(variant, NonBlockingMinorityVariant::FavourPrevMiner) {
-            info!(
-                "------------------------- Verify ALL Signers Accepted Miner 2's Block N+1 -------------------------"
-            );
-            wait_for_block_acceptance_from_signers(
-                30,
-                &miner_2_block_n_1.header.signer_signature_hash(),
-                &all_signers,
-            )
-            .expect("Failed to get expected acceptances for Miner 2's block N+1.");
-        } else {
-            info!(
-                "------------------------- Verify Minority Rejected Miner 2's Block N+1 -------------------------"
-            );
-            wait_for_block_rejections(
-                30,
-                &miner_2_block_n_1.header.signer_signature_hash(),
-                non_block_minority,
-            )
-            .expect("Failed to get expected rejections for Miner 2's block N+1.");
-        }
+        // In both variants the minority's own view still names miner 1 here. With the
+        // latest protocol the minority does not sign against an agreed view its own view
+        // contradicts, so it rejects this block just as a v1 minority does.
+        info!(
+            "------------------------- Verify Minority Rejected Miner 2's Block N+1 -------------------------"
+        );
+        wait_for_block_rejections(
+            30,
+            &miner_2_block_n_1.header.signer_signature_hash(),
+            non_block_minority,
+        )
+        .expect("Failed to get expected rejections for Miner 2's block N+1.");
 
         info!(
             "------------------------- Verify BlockFound in Miner 2's Block N+1 -------------------------"
         );
         verify_last_block_contains_tenure_change_tx(TenureChangeCause::BlockFound);
+    }
+
+    if matches!(variant, NonBlockingMinorityVariant::FavourPrevMiner) {
+        info!(
+            "------------------------- Wait for Minority to Capitulate to Miner 2's Tenure -------------------------"
+        );
+        // The minority adopts the agreed view once its capitulation check runs, which
+        // happens at most once per capitulate_miner_view_timeout (20 seconds by default)
+        // and only after that long without a block approved in its own view's tenure.
+        // Wait for it before block N+2 is proposed, so that block is signed by ALL signers.
+        let tenure_b_id = get_chain_info(&conf_1).pox_consensus;
+        wait_for_state_machine_update_by_miner_tenure_id(60, &tenure_b_id, &short_timeout_signers)
+            .expect("Minority signers failed to capitulate to Miner 2's tenure");
     }
 
     info!("------------------------- Mine Block N+2 with Transfer Tx -------------------------");
@@ -3775,6 +3781,18 @@ fn non_blocking_minority_configured_to_favour_test(variant: NonBlockingMinorityV
             miners.get_peer_info().stacks_tip
         })
         .expect("Timed out waiting for block N+2");
+
+    if matches!(variant, NonBlockingMinorityVariant::FavourPrevMiner) {
+        info!(
+            "------------------------- Verify ALL Signers Accepted Block N+2 -------------------------"
+        );
+        wait_for_block_acceptance_from_signers(
+            30,
+            &block_n_2.header.signer_signature_hash(),
+            &all_signers,
+        )
+        .expect("Failed to get expected acceptances for block N+2.");
+    }
 
     // V1 variant additionally verifies minority rejection for N+2
     if matches!(variant, NonBlockingMinorityVariant::FavourPrevMinerV1) {
@@ -3904,7 +3922,9 @@ fn non_blocking_minority_configured_to_favour_prev_miner_v1() {
 /// Miner 1 proposes block N+1' with a TenureChangeCause::Extended
 /// ALL signers reject block N+1'
 /// Miner 2 proposes block N+1 with a TenureChangeCause::BlockFound
-/// ALL signers accept block N+1.
+/// The majority accepts block N+1. The minority, whose own view still names miner 1,
+/// rejects it rather than sign against the agreed view.
+/// The minority capitulates to the agreed view of miner 2's tenure.
 /// Miner 2 proposes block N+2 with a transfer tx
 /// ALL signers should accept block N+2.
 /// Miner 1 wins the third tenure C.
@@ -3914,8 +3934,9 @@ fn non_blocking_minority_configured_to_favour_prev_miner_v1() {
 /// Asserts:
 /// - Block N contains the TenureChangeCause::BlockFound
 /// - Block N+1' contains a TenureChangeCause::Extended and is rejected
-/// - Block N+1 contains the TenureChangeCause::BlockFound
-/// - Block N+2 is accepted.
+/// - Block N+1 contains the TenureChangeCause::BlockFound and is rejected by the minority
+/// - The minority capitulates to miner 2's tenure
+/// - Block N+2 is accepted by ALL signers.
 /// - Block N+3 contains the TenureChangeCause::BlockFound.
 /// - The stacks tip advances to N+3
 #[test]

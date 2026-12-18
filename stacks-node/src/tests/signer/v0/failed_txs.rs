@@ -27,7 +27,9 @@ use stacks::libstackerdb::StackerDBChunkData;
 use stacks::net::api::postblock_proposal::ValidateRejectCode;
 use stacks::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
 use stacks::util::get_epoch_time_secs;
-use stacks_signer::v0::tests::TEST_IGNORE_ALL_BLOCK_PROPOSALS;
+use stacks_signer::v0::tests::{
+    TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
+};
 use stacks_signer::v0::SpawnedSigner;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
@@ -226,7 +228,9 @@ fn setup_failed_tx_test(reject_code: ValidateRejectCode) -> FailedTxTestContext 
         }
     }
     test_observer::clear();
-    // Allow signers to handle the block proposal again
+    // Allow signers to handle block proposals again, except the first one: a signer reading
+    // it late would sign it, and the block with all 4 txs would be mined.
+    TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH.set(vec![proposed_sighash.clone()]);
     TEST_IGNORE_ALL_BLOCK_PROPOSALS.set(vec![]);
     // Unpause mining so the miner can re-propose a block without the failed_txid
     TEST_MINE_SKIP.set(false);

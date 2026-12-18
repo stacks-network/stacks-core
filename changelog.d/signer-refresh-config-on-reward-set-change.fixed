@@ -1,0 +1,2 @@
+The signer now records which Stacks block calculated the reward set it configured a reward cycle from, using its node's `/v3/stacker_set_calculation_block` endpoint, and reconfigures itself for that cycle if its node later reports a different block.
+A signer instance now publishes the state it starts in if that is not the state it last published, rather than waiting for the next burn block to do so.

@@ -246,9 +246,17 @@ fn pre_commit_50_50_split_agrees_on_node_tip() {
     info!("------------------------- Waiting for block N+1' approval -------------------------");
     TEST_REJECT_ALL_BLOCK_PROPOSAL.set(Vec::new());
     TEST_SIGNERS_IGNORE_BLOCK_RESPONSES.set(vec![]);
-    let block_n_1_prime =
-        wait_for_block_pushed_by_miner_key(30, info_before.stacks_tip_height + 1, &miner_pk)
-            .expect("Failed to mine block N+1'");
+    // The approving signers pre-committed N+1 in the previous tenure and never saw it
+    // rejected, so they hold N+1' for the exclusivity window before pre-committing it.
+    let exclusivity_window_secs = signer_test.signer_configs[0]
+        .pre_commit_exclusivity_timeout
+        .as_secs();
+    let block_n_1_prime = wait_for_block_pushed_by_miner_key(
+        exclusivity_window_secs + 30,
+        info_before.stacks_tip_height + 1,
+        &miner_pk,
+    )
+    .expect("Failed to mine block N+1'");
     assert_ne!(
         block_n_1_prime, block_n_1,
         "Block N+1' should be different from original block N+1"

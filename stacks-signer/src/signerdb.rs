@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -214,6 +214,12 @@ pub struct BlockInfo {
     pub valid: Option<bool>,
     /// Time at which the proposal was received by this signer (epoch time in seconds)
     pub proposed_time: u64,
+    /// Time at which this signer first took the block in, when that is earlier than
+    /// `proposed_time` (epoch time in seconds): a later proposal of the same block has since
+    /// replaced `proposed_time`, or the proposal waited before it was recorded. `None` when
+    /// `proposed_time` is that time. Read through [`BlockInfo::first_received_time`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_proposed_time: Option<u64>,
     /// Time at which the proposal was pre-commited to by this signer (epoch time in seconds)
     pub approved_time: Option<u64>,
     /// Time at which the proposal was signed by this signer (epoch time in seconds)
@@ -239,6 +245,7 @@ impl From<BlockProposal> for BlockInfo {
             vote: None,
             valid: None,
             proposed_time: get_epoch_time_secs(),
+            first_proposed_time: None,
             approved_time: None,
             signed_self: None,
             signed_group: None,
@@ -274,6 +281,14 @@ impl BlockInfo {
         self.valid = Some(true);
         self.approved_time.get_or_insert(get_epoch_time_secs());
         self.move_to(BlockState::PreCommitted)
+    }
+
+    /// When this signer first took the block in for validation, however often it has been
+    /// proposed since: the arrival of the first proposal of it that was not refused at
+    /// intake, including any time that proposal then waited for the global signer state.
+    /// A proposal refused at intake is not stored, so it does not count.
+    pub fn first_received_time(&self) -> u64 {
+        self.first_proposed_time.unwrap_or(self.proposed_time)
     }
 
     /// Mark this block as valid and the appropriate timestamps if they aren't already set, and attempt to mark it as locally accepted.
@@ -2275,8 +2290,11 @@ impl SignerDb {
         query_rows(&self.db, query, args)
     }
 
-    /// Our own commitments to siblings of a proposal: blocks at the same height in the same
-    /// tenure that we have either pre-committed to or signed, excluding the proposal itself.
+    /// Our own commitments to siblings of a proposal: blocks at the same height, in ANY tenure,
+    /// that we have either pre-committed to or signed, excluding the proposal itself. Like
+    /// [`SignerDb::get_signed_conflicts`], each row carries its tenure, its most recent
+    /// endorsement and any reorg permit over that tenure, so the caller can tell a sibling in
+    /// the proposal's own tenure from a rival in another.
     ///
     /// Used to decide whether we may pre-commit to the proposal at all. A pre-commit is a
     /// declaration that we will sign the block once it reaches the threshold, so it is only
@@ -2284,7 +2302,6 @@ impl SignerDb {
     /// [`Signer::sibling_commitment_bars_pre_commit`](crate::v0::signer::Signer).
     pub fn get_sibling_commitments(
         &self,
-        consensus_hash: &ConsensusHash,
         height: u64,
         excluded_signer_signature_hash: &Sha512Trunc256Sum,
     ) -> Result<Vec<SiblingCommitment>, DBError> {
@@ -2295,14 +2312,16 @@ impl SignerDb {
         // in the same branch of `mark_locally_accepted` that sets
         // `approved_time`, so the second clause is redundant -- but
         // it is named anyway to make the OR explicit.
-        let query = "SELECT signer_signature_hash, signed_self, approved_time AS committed_at
-            FROM blocks
-            WHERE consensus_hash = ?1
-                AND stacks_height = ?2
-                AND signer_signature_hash != ?3
-                AND (approved_time IS NOT NULL OR signed_self IS NOT NULL)";
+        let query = "SELECT b.signer_signature_hash, b.consensus_hash, b.signed_self,
+                b.reward_cycle, b.approved_time AS committed_at,
+                MAX(COALESCE(b.signed_self, 0), COALESCE(b.signed_group, 0)) AS last_endorsed,
+                st.superseded_by_consensus_hash, st.superseded_by_burn_block_hash
+            FROM blocks b
+            LEFT JOIN superseded_tenures st ON st.consensus_hash = b.consensus_hash
+            WHERE b.stacks_height = ?1
+                AND b.signer_signature_hash != ?2
+                AND (b.approved_time IS NOT NULL OR b.signed_self IS NOT NULL)";
         let args = params![
-            consensus_hash,
             u64_to_sql(height)?,
             excluded_signer_signature_hash.to_string(),
         ];
@@ -3119,9 +3138,16 @@ impl SignerDb {
         // Sort by received_time ascending
         entries.sort_by_key(|(_, time)| *time);
 
-        // Accumulate vote weight and stop when threshold is reached
+        // Accumulate vote weight and stop when threshold is reached. Count each signer once, at
+        // its earliest time: our own update comes back to us through StackerDB like any other,
+        // so the table can also hold a row for `local_address`. That row is kept rather than
+        // filtered out, because our update can name a burn block we have not recorded locally.
+        let mut counted = HashSet::new();
         let mut vote_weight: u32 = 0;
         for (address, received_time) in entries {
+            if !counted.insert(address.clone()) {
+                continue;
+            }
             let weight = eval.address_weights.get(&address).copied().unwrap_or(0);
             vote_weight = vote_weight.saturating_add(weight);
 
@@ -3367,12 +3393,17 @@ pub struct SignedConflictInfo {
     pub superseded_by: Option<SupersededBy>,
 }
 
-/// Our own commitment to a block that is a sibling of some proposal: the same height in the
-/// same tenure. Returned by [`SignerDb::get_sibling_commitments`].
+/// Our own commitment to a block that is a sibling of some proposal: the same height, in any
+/// tenure. Returned by [`SignerDb::get_sibling_commitments`].
 #[derive(Debug)]
 pub struct SiblingCommitment {
     /// The signer signature hash of the sibling we committed to
     pub signer_signature_hash: Sha512Trunc256Sum,
+    /// The consensus hash of the sibling's tenure
+    pub consensus_hash: ConsensusHash,
+    /// The reward cycle whose signer set the sibling was proposed to. A rival in another
+    /// tenure can belong to a different reward cycle than the proposal.
+    pub reward_cycle: u64,
     /// The time (epoch seconds) at which we placed our own signature on it, if we ever did.
     /// A signed sibling bars a pre-commit permanently; one we only pre-committed to bars it
     /// for a window.
@@ -3380,14 +3411,37 @@ pub struct SiblingCommitment {
     /// The time (epoch seconds) at which we first committed to it, by pre-commit or by
     /// signature (`approved_time`)
     pub committed_at: Option<u64>,
+    /// As [`SignedConflictInfo::last_endorsed`]
+    pub last_endorsed: u64,
+    /// As [`SignedConflictInfo::superseded_by`]
+    pub superseded_by: Option<SupersededBy>,
+}
+
+impl SiblingCommitment {
+    /// This commitment as a conflict at `stacks_height`, for the liveness and reorg-permit
+    /// checks shared with signing time.
+    pub fn as_conflict(&self, stacks_height: u64) -> SignedConflictInfo {
+        SignedConflictInfo {
+            consensus_hash: self.consensus_hash.clone(),
+            signer_signature_hash: self.signer_signature_hash.clone(),
+            stacks_height,
+            last_endorsed: self.last_endorsed,
+            signed_self: self.signed_self,
+            superseded_by: self.superseded_by.clone(),
+        }
+    }
 }
 
 impl FromRow<SiblingCommitment> for SiblingCommitment {
     fn from_row(row: &rusqlite::Row) -> Result<Self, DBError> {
         Ok(SiblingCommitment {
             signer_signature_hash: Sha512Trunc256Sum::from_column(row, "signer_signature_hash")?,
+            consensus_hash: ConsensusHash::from_column(row, "consensus_hash")?,
+            reward_cycle: u64::from_column(row, "reward_cycle")?,
             signed_self: row.get("signed_self")?,
             committed_at: row.get("committed_at")?,
+            last_endorsed: u64::from_column(row, "last_endorsed")?,
+            superseded_by: superseded_by_from_row(row)?,
         })
     }
 }
@@ -3406,13 +3460,26 @@ pub struct ReorgPermit<'a> {
 
 /// The sortition of a tenure we permitted to reorg another tenure, as carried by
 /// [`SignedConflictInfo::superseded_by`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SupersededBy {
     /// The consensus hash of the permitting tenure
     pub consensus_hash: ConsensusHash,
     /// The burn block hash of the permitting tenure's sortition, used to ask the node whether
     /// that sortition is still canonical
     pub burn_block_hash: BurnchainHeaderHash,
+}
+
+/// The `superseded_by_*` columns of a row joined against `superseded_tenures`.
+fn superseded_by_from_row(row: &rusqlite::Row) -> Result<Option<SupersededBy>, DBError> {
+    let consensus_hash: Option<ConsensusHash> = row.get("superseded_by_consensus_hash")?;
+    let burn_block_hash: Option<BurnchainHeaderHash> = row.get("superseded_by_burn_block_hash")?;
+    Ok(match (consensus_hash, burn_block_hash) {
+        (Some(consensus_hash), Some(burn_block_hash)) => Some(SupersededBy {
+            consensus_hash,
+            burn_block_hash,
+        }),
+        _ => None,
+    })
 }
 
 impl FromRow<SignedConflictInfo> for SignedConflictInfo {
@@ -3422,16 +3489,7 @@ impl FromRow<SignedConflictInfo> for SignedConflictInfo {
         let stacks_height = u64::from_column(row, "stacks_height")?;
         let last_endorsed = u64::from_column(row, "last_endorsed")?;
         let signed_self: Option<u64> = row.get("signed_self")?;
-        let superseded_by_ch: Option<ConsensusHash> = row.get("superseded_by_consensus_hash")?;
-        let superseded_by_bbh: Option<BurnchainHeaderHash> =
-            row.get("superseded_by_burn_block_hash")?;
-        let superseded_by = match (superseded_by_ch, superseded_by_bbh) {
-            (Some(consensus_hash), Some(burn_block_hash)) => Some(SupersededBy {
-                consensus_hash,
-                burn_block_hash,
-            }),
-            _ => None,
-        };
+        let superseded_by = superseded_by_from_row(row)?;
         Ok(SignedConflictInfo {
             consensus_hash,
             signer_signature_hash,
@@ -5166,6 +5224,74 @@ pub mod tests {
     }
 
     #[test]
+    fn sibling_commitments_span_tenures() {
+        let mut db = SignerDb::new(tmp_db_path()).expect("Failed to create signer db");
+        let tenure_1 = ConsensusHash([0x01; 20]);
+        let tenure_2 = ConsensusHash([0x02; 20]);
+        let block = |tenure: &ConsensusHash, height: u64, seed: u8| {
+            create_block_override(|b| {
+                b.block.header.consensus_hash = tenure.clone();
+                b.block.header.miner_signature = MessageSignature([seed; 65]);
+                b.block.header.chain_length = height;
+            })
+            .0
+        };
+        // The previous tenure's extend, pre-committed and since signed by the group.
+        let mut extend = block(&tenure_1, 5, 1);
+        extend.mark_pre_committed().unwrap();
+        extend.signed_group = Some(70);
+        db.insert_block(&extend).unwrap();
+        // A same-tenure sibling we signed, and a block we only validated.
+        let mut sibling = block(&tenure_1, 5, 2);
+        sibling.signed_self = Some(40);
+        sibling.mark_locally_accepted(false).unwrap();
+        db.insert_block(&sibling).unwrap();
+        let mut validated = block(&tenure_2, 5, 3);
+        validated.valid = Some(true);
+        db.insert_block(&validated).unwrap();
+        // At another height.
+        let mut other_height = block(&tenure_1, 6, 4);
+        other_height.mark_pre_committed().unwrap();
+        db.insert_block(&other_height).unwrap();
+        let permitting_bbh = BurnchainHeaderHash([0x88; 32]);
+        db.mark_tenure_superseded(&tenure_1, 42, &tenure_2, &permitting_bbh)
+            .unwrap();
+
+        // Asked on behalf of the next tenure's tenure-start block at the same height.
+        let tenure_start = block(&tenure_2, 5, 5);
+        let mut commitments = db
+            .get_sibling_commitments(5, &tenure_start.block.header.signer_signature_hash())
+            .unwrap();
+        commitments.sort_by_key(|c| c.last_endorsed);
+        assert_eq!(commitments.len(), 2);
+        let (signed, pre_committed) = (&commitments[0], &commitments[1]);
+        assert_eq!(
+            signed.signer_signature_hash,
+            sibling.block.header.signer_signature_hash()
+        );
+        assert_eq!(signed.signed_self, Some(40));
+        assert_eq!(signed.last_endorsed, 40);
+        assert_eq!(
+            pre_committed.signer_signature_hash,
+            extend.block.header.signer_signature_hash()
+        );
+        assert_eq!(pre_committed.consensus_hash, tenure_1);
+        assert_eq!(pre_committed.reward_cycle, extend.reward_cycle);
+        assert!(pre_committed.signed_self.is_none());
+        assert_eq!(pre_committed.committed_at, extend.approved_time);
+        assert_eq!(pre_committed.last_endorsed, 70);
+        let superseded_by = pre_committed.superseded_by.as_ref().unwrap();
+        assert_eq!(superseded_by.consensus_hash, tenure_2);
+        assert_eq!(superseded_by.burn_block_hash, permitting_bbh);
+
+        // The proposal is never its own sibling.
+        let commitments = db
+            .get_sibling_commitments(5, &extend.block.header.signer_signature_hash())
+            .unwrap();
+        assert_eq!(commitments.len(), 1);
+    }
+
+    #[test]
     fn get_accepted_blocks() {
         let db_path = tmp_db_path();
         let mut db = SignerDb::new(db_path).expect("Failed to create signer db");
@@ -6283,6 +6409,81 @@ pub mod tests {
             .get_burn_block_received_time_from_signers(&eval, &burn_block_2, &local_address)
             .unwrap()
             .is_none());
+    }
+
+    /// Our own state machine update comes back to us through StackerDB and is stored like a
+    /// peer's. Our weight must still be counted once when finding the time at which 70 % of
+    /// the weight had seen a burn block. Weights: us 30, B 30, C 40 (threshold 70).
+    #[test]
+    fn burn_block_received_time_counts_own_update_once() {
+        let db_path = tmp_db_path();
+        let mut db = SignerDb::new(db_path).expect("Failed to create signer db");
+        let reward_cycle = 1;
+        let local_address = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let address_b = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let address_c = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let update_for = |burn_block: &ConsensusHash, burn_block_height| {
+            StateMachineUpdate::new(
+                0,
+                3,
+                StateMachineUpdateContent::V0 {
+                    burn_block: burn_block.clone(),
+                    burn_block_height,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .unwrap()
+        };
+
+        let mut address_weights = HashMap::new();
+        address_weights.insert(local_address.clone(), 30);
+        address_weights.insert(address_b.clone(), 30);
+        address_weights.insert(address_c.clone(), 40);
+        let eval = GlobalStateEvaluator::new(HashMap::new(), address_weights);
+
+        // We record the burn block at t=100 and our own update comes back at t=105.
+        let burn_block_1 = ConsensusHash([0x55; 20]);
+        let update_1 = update_for(&burn_block_1, 100);
+        db.insert_burn_block(
+            &BurnchainHeaderHash([10; 32]),
+            &burn_block_1,
+            100,
+            &at(100),
+            &BurnchainHeaderHash([11; 32]),
+        )
+        .unwrap();
+        db.insert_state_machine_update(reward_cycle, &local_address, &update_1, &at(105))
+            .unwrap();
+        // B's update at t=200: 60 of 100 have seen the burn block.
+        db.insert_state_machine_update(reward_cycle, &address_b, &update_1, &at(200))
+            .unwrap();
+        assert!(db
+            .get_burn_block_received_time_from_signers(&eval, &burn_block_1, &local_address)
+            .unwrap()
+            .is_none());
+        // C's update at t=300: 70 was first reached then.
+        db.insert_state_machine_update(reward_cycle, &address_c, &update_1, &at(300))
+            .unwrap();
+        assert_eq!(
+            db.get_burn_block_received_time_from_signers(&eval, &burn_block_1, &local_address)
+                .unwrap(),
+            Some(300)
+        );
+
+        // Our update can name a burn block we have not recorded locally (our view comes from the
+        // node). Then our weight still counts once, from our own update.
+        let burn_block_2 = ConsensusHash([0x66; 20]);
+        let update_2 = update_for(&burn_block_2, 101);
+        db.insert_state_machine_update(reward_cycle, &local_address, &update_2, &at(400))
+            .unwrap();
+        db.insert_state_machine_update(reward_cycle, &address_c, &update_2, &at(500))
+            .unwrap();
+        assert_eq!(
+            db.get_burn_block_received_time_from_signers(&eval, &burn_block_2, &local_address)
+                .unwrap(),
+            Some(500)
+        );
     }
 
     #[test]
