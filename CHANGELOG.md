@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to the versioning scheme outlined in the [README.md](README.md).
 
+## [4.1.1]
+
+### ⚠️ Breaking Changes
+
+* Event observers now receive `/attachments/new` payloads only when subscribed with the new `"attachments"` event key or with `"*"`; previously every observer received them regardless of `events_keys` ([#5558](https://github.com/stacks-network/stacks-core/issues/5558)). Operators whose observers consume `/attachments/new` without `"*"` must add `"attachments"` to that observer's `events_keys`.
+
+### Added
+
+* Added the `bench-hooks` build feature (off by default) for benchmarking builds. It adds `GET` and `POST /bench/v1/miner`, authenticated with `connection_options.auth_token`, to pause and resume Nakamoto block mining at runtime (`{"command": "pause-mining"}` / `{"command": "resume-mining"}`) while RPC and the mempool keep accepting transactions.
+* The root `Dockerfile` accepts a `CARGO_FEATURES` build argument (default `monitoring_prom,slog_json`) to build images with extra features such as `bench-hooks`.
+* Added an upper-bound estimator for the serialized size of a contract analysis.
+* Added a cross-version integration matrix that runs released stacks-signer binaries, and stacks-node built from each release's attested source commit, alongside this tree's binaries on the Epoch 4.0 schedule, checking that every signer accepts every block across mixed signer sets, miner and follower handovers, and persistent node and signer upgrades against a required latest release and an advisory previous release.
+* Baseline nodes are built once per release per workflow run and shared with scenario jobs through artifacts from that run.
+* Added opt-in managed block commit fees, enabled by setting `burnchain.block_commit_replacement_fee_max_sats` (requires `burnchain.rbf_fee_increment = 0`): the miner raises the fee of a pending block commit when the target rises, prices replacements at the minimum Bitcoin requires (capped at this amount), resends the same transaction after an ambiguous broadcast failure, and optionally prices commits by actual size via `burnchain.block_commit_fee_rate_sat_per_kvb`. Miners that don't set it are unaffected.
+* Added MARF APIs for serializing trie extensions and promoting serialized tries within a transaction.
+* Added an in-memory p2p transport for tests. It connects peers without TCP sockets, and can inject network faults such as partitions, connection resets and silently dropped links.
+* Added a `PeerTransport` trait in `stackslib::net::transport` for the transport underneath the p2p network, with `TcpTransport` as its plain TCP implementation, so that alternative transports can be added without touching the p2p protocol logic.
+* Added `GET /v3/stacker_set_calculation_block/{cycle_number}`, which returns metadata (block ID, block hash, consensus hash, height, and burn block hash and height) of the Nakamoto block which calculated the reward set of a given reward cycle.
+* Add the `stacks-abi` crate, the definition of the chain ABI for Wasm contracts, with the name grammar, the canonical principal codec, the ABI limits, the runtime error classes and the host-function status codes.
+* Each entry of the `/v3/tenures/fork_info` response now includes `stacks_tip_height`, the height of the node's canonical Stacks tip when the entry was produced.
+
+### Changed
+
+* The RPC server now builds its route table once per HTTP peer instead of on every inbound connection, cutting roughly 7 ms of regex compilation from each new HTTP connection ([#7673](https://github.com/stacks-network/stacks-core/pull/7673)).
+* Added `with-ft` examples, including a multi-allowance example, to the `as-contract?` entry in the Clarity function reference.
+* Refactored the code that chooses which kind of Clarity function may be called. No functional change, just a readability improvement.
+* Added Epoch 4.1 notices to the `concat`, `principal-destruct?`, `from-consensus-buff?`, `replace-at?` and `restrict-assets?` entries in the Clarity function reference.
+* Hash integers directly from their little-endian bytes and copy integer conversion inputs in one operation.
+* Drop pushed epoch 2.x blocks and microblocks, and announcements of them, on receipt instead of forwarding them to the relayer. Epoch 2.x blocks and microblocks are now only obtained by downloading them.
+* Starting in Epoch 4.2, `get-bitcoin-tx-output?` returns `(err u1)` for a transaction that has no inputs, or that is 64 bytes long without its witness data. Transactions that Bitcoin Core relays are unaffected; blocks from earlier epochs replay with the previous behavior.
+* Starting in Epoch 4.2, `secp256k1-verify` and `secp256r1-verify` evaluate their `public-key` argument before returning `false` for a signature with an unsupported length or recovery id, consistent with other built-in functions that evaluate all of their arguments. Return values are unchanged; blocks from earlier epochs replay with the previous evaluation order.
+* Moved the p2p network's socket handling behind the `PeerTransport` trait, using `TcpTransport`. The existing TCP behavior is unchanged.
+* The signer now uses the `backon` crate for exponential-backoff retries of requests to the stacks node and StackerDB, replacing the unmaintained `backoff` crate. Retries still stop after 5 seconds of wall-clock time, but jitter now adds a random 0-100% on top of each delay instead of spreading it ±50%, so slightly fewer retries fit in that window.
+* Clarity side-storage values written while mining or validating a block proposal are no longer persisted in the MARF database. A block is executed again when it is appended, which writes the values it needs.
+* Replaced the C `secp256k1` (native) and `libsecp256k1` (WASM) backends in `stacks-common` with the pure-Rust `k256` crate, so every target uses the same secp256k1 implementation ([#7305](https://github.com/stacks-network/stacks-core/pull/7305))
+* Updated `ecdsa` from 0.17.0 to 0.17.1 to address RUSTSEC-2026-0675.
+* Upgraded the `hashbrown` crate from 0.15 to 0.17, the `nix` crate from 0.23 to 0.31 and the `base64` crate (used by `stacks-node`) from 0.12 to 0.22, and removed the unused `nix` dependency from `stackslib`. No behavior change is expected.
+* Rust crates that use the public `hashbrown` maps of `stacks-common` (the `ConsensusEncodable` and `ConsensusDecodable` implementations for `HashMap`) or of `stacks-signer` (`RunLoop::stacks_signers`) must now use `hashbrown` 0.17. Those maps are built without the `raw-entry`, `allocator-api2`, `equivalent` and `serde` features of `hashbrown`.
+* Upgraded the test-only `rstest` crate from 0.17 to 0.29 and `rstest_reuse` from 0.5 to 0.7. Crates that apply the test templates exported by the `testing` feature of `clarity` (`test_epochs`, `test_clarity_versions`) must now declare `rstest_reuse` as a direct dependency.
+* Upgraded the `serde_json` crate from 1.0.154 to 1.0.157, which includes the upstream fixes for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. No behavior change is expected.
+* Upgraded the `toml` crate from 0.5 to 1.x. Node configuration parse errors are now rendered over several lines: the position, the offending line, then the cause. TOML 1.1 syntax (multi-line inline tables, trailing commas in inline tables, `\e` and `\xHH` string escapes) and integers above `i64::MAX` in unsigned fields are now accepted. A DEL character (0x7F) inside a comment is now rejected, so the node and the signer refuse to start until it is removed.
+* The signer now prints configuration loading errors to stderr and exits with status 1 instead of panicking. Parse errors carry the parser's rendered message (line, column and the offending line) instead of the debug representation of the error.
+* `Value::string_utf8_from_bytes` now validates the UTF-8 codepoint-count limit before encoding the string, so oversized input is rejected without first building one `Vec<u8>` per codepoint. Which inputs are accepted and the error returned for oversized input are unchanged.
+
+### Fixed
+
+* Fixed the node exiting when accepting an incoming p2p or RPC connection fails; the p2p thread now keeps running and tries again on its next network poll.
+* Rebuilt the Atlas `attachment_instances` table with `TEXT` columns (Atlas DB schema version 3) such that block, contract and transaction identifiers are always stored as text. The migration runs on the first start after upgrading and rewrites the table (about 500MB on mainnet at the time of writing), which should take a few seconds on dedicated storage but could take 20-30 seconds on cloud storage systems. Existing rows whose identifiers were not stored as text cannot be decoded, so the migration drops them and logs a warning for each.
+* On startup, queued `/attachments/new` payloads left by an older node are discarded unless they target an observer subscribed with `"attachments"` or `"*"`, so an observer that rejects the path no longer blocks startup.
+* Fixed a miner stall where, if uploading the `BlockPushed` message to the miners StackerDB failed (e.g. timed out) after the miner had already stored its newly signed block, the miner never told the chains coordinator to process that block and kept proposing blocks on a stale parent until the next sortition. The miner now announces the block as soon as it is stored, and a failed `BlockPushed` upload is only logged.
+* Ensure that a missed commit can only count during sortition processing if it is valid on the current burnchain fork.
+* Nakamoto tenure download requests now send the `stop=` query parameter, and the unconfirmed tenure downloader finishes once it reaches the child of its highest processed block, so it no longer re-fetches blocks it already has back to the tenure start.
+* The signer no longer signs against the signer set's agreed view of the active miner while its own view, at the same burn block, names a different active tenure. It rejects transiently instead and keeps the block's validation, so the block can still be signed once the views agree.
+* Fixed signers counting their own weight twice when finding the time at which 70% of the signer weight had seen a burn block, which could start a silent sortition winner's inactivity timeout a few seconds early.
+* Fixed signers capitulating to a miner view whose tenure can no longer be extended. Before adopting another signer set's view of the active miner, a signer now checks it against its node's current sortition, and the last sortition only while the canonical Stacks tip is still in that tenure. If it cannot reach its node, it keeps its own view.
+* Signers no longer pre-commit to a block while they hold a live commitment to a different block at the same height in another tenure, such as the previous tenure's extend racing the next tenure's tenure-start block. A pre-committed rival holds for `pre_commit_exclusivity_timeout` and a signed one while it is fresh, so at most one of the two can reach the pre-commit threshold and the signatures can no longer split between them.
+* The signer now checks that a block's tenure is still one it may sign in before signing it, not only when the block is first proposed. A block of the parent tenure of the active miner may still be signed until a block of the active miner's tenure has been signed, and for at most `tenure_last_block_proposal_timeout` after the signer first took it in for validation (a proposal the signer refused on arrival does not start that time). This allows the last block of a tenure to complete across a tenure change. When the signer set has no agreed active miner, the signer rejects transiently so a block can be reconsidered on re-proposal once agreement returns. A block the signer set has already signed without this signer is neither signed nor rejected when this check refuses it, including when there is no agreed active miner.
+* The signer no longer refuses a sortition's choice of parent tenure because of tenures the node's canonical chain has already moved past. A reorged tenure with no blocks on the node's chain, whose recorded globally accepted blocks are all below the node's tip, is skipped rather than counted against the reorg, and no reorg permit is recorded for it. This requires the signer's node to be upgraded as well: against a node that does not report `stacks_tip_height` in `/v3/tenures/fork_info`, the signer applies the previous rules.
+* The signer now records which Stacks block calculated the reward set it configured a reward cycle from, using its node's `/v3/stacker_set_calculation_block` endpoint, and reconfigures itself for that cycle if its node later reports a different block.
+* A signer instance now publishes the state it starts in if that is not the state it last published, rather than waiting for the next burn block to do so.
+* The signer now keeps at most 400 burn block timestamps reported by each other signer in its db, removing the oldest beyond that, so a signer reporting made-up burn blocks can no longer grow the table without bound. Timestamps stored before this limit existed are trimmed to it once, when the signer db is upgraded to schema version 24; on a db with a long history this can add a minute or more to the first start after upgrading, during which the signer logs `Upgrading the signer db schema` and, once done, `Upgraded the signer db schema`.
+* Signer db pruning now finds the old records of burn blocks the signer never recorded through indexes (signer db schema version 24) instead of scanning and sorting whole tables on every pass.
+* Signer db pruning now considers only the heights of blocks that the node has validated or the signer set has accepted when deciding whether a tenure can be pruned.
+* The signer now keeps at most 8 block proposals per tenure in its db that neither it nor the signer set has endorsed (besides the one its node is validating), removing the oldest beyond that.
+* Fixed a node panic when replying to a StackerDB handshake while configured with exactly 256 StackerDBs. The handshake encoding holds at most 255, so a node now refuses to start when `node.stacker_dbs` plus the built-in signer and miner StackerDBs exceed 255 distinct contracts.
+
 ## [4.1.0]
 
 ### Added

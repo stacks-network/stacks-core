@@ -1,1 +1,0 @@
-The signer no longer signs against the signer set's agreed view of the active miner while its own view, at the same burn block, names a different active tenure. It rejects transiently instead and keeps the block's validation, so the block can still be signed once the views agree.
