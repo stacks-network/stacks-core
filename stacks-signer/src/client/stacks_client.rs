@@ -28,6 +28,7 @@ use blockstack_lib::net::api::getblockview::BlockViewInfo;
 use blockstack_lib::net::api::getpoxinfo::RPCPoxInfoData;
 use blockstack_lib::net::api::getsortition::{SortitionInfo, RPC_SORTITION_INFO_PATH};
 use blockstack_lib::net::api::getstackers::GetStackersResponse;
+use blockstack_lib::net::api::getstackersetcalculationblock::GetStackerSetCalculationBlockResponse;
 use blockstack_lib::net::api::postblock::StacksBlockAcceptedData;
 use blockstack_lib::net::api::postblock_proposal::NakamotoBlockProposal;
 use blockstack_lib::net::api::postblock_v3;
@@ -560,6 +561,59 @@ impl StacksClient {
         Ok(stackers_response)
     }
 
+    /// Get the ID of the Stacks block which calculated the reward set of `reward_cycle` in the
+    /// node's canonical fork. A reward cycle's reward set and signer slots are a function of
+    /// this block, so two answers for the same cycle differ exactly when the canonical fork
+    /// has moved to a different calculation of the reward set.
+    ///
+    /// Returns `Ok(None)` if the node answers 404 or 400, as it does when it cannot name the
+    /// block: it predates this endpoint, the reward set has not been calculated yet, or it was
+    /// calculated by a pre-Nakamoto block. Any other error status is a `RequestFailure`.
+    pub fn get_reward_set_calculation_block(
+        &self,
+        reward_cycle: u64,
+    ) -> Result<Option<StacksBlockId>, ClientError> {
+        debug!("StacksClient: Getting reward set calculation block";
+            "reward_cycle" => reward_cycle,
+        );
+        let timer = crate::monitoring::actions::new_rpc_call_timer(
+            &format!(
+                "{}/v3/stacker_set_calculation_block/:reward_cycle",
+                self.http_origin
+            ),
+            &self.http_origin,
+        );
+        let send_request = || {
+            let response = self
+                .stacks_node_client
+                .get(self.reward_set_calculation_block_path(reward_cycle))
+                .send()
+                .map_err(|e| RetryError::transient(e.into()))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::NOT_FOUND
+                || status == reqwest::StatusCode::BAD_REQUEST
+            {
+                debug!("StacksClient: No reward set calculation block available";
+                    "reward_cycle" => reward_cycle,
+                    "status" => %status,
+                );
+                return Ok(None);
+            }
+            if !status.is_success() {
+                return Err(RetryError::permanent(ClientError::RequestFailure(status)));
+            }
+            let calculation_block: GetStackerSetCalculationBlockResponse =
+                response.json().map_err(|e| {
+                    warn!("Failed to parse the reward set calculation block response: {e}");
+                    RetryError::permanent(e.into())
+                })?;
+            Ok(Some(calculation_block.block_id))
+        };
+        let calculation_block = retry_with_exponential_backoff::<_, ClientError, _>(send_request)?;
+        timer.stop_and_record();
+        Ok(calculation_block)
+    }
+
     /// Retrieve the current pox data from the stacks node
     pub fn get_pox_data(&self) -> Result<RPCPoxInfoData, ClientError> {
         debug!("StacksClient: Getting pox data");
@@ -786,6 +840,13 @@ impl StacksClient {
         format!("{}/v3/stacker_set/{reward_cycle}", self.http_origin)
     }
 
+    fn reward_set_calculation_block_path(&self, reward_cycle: u64) -> String {
+        format!(
+            "{}/v3/stacker_set_calculation_block/{reward_cycle}",
+            self.http_origin
+        )
+    }
+
     fn block_view_path(&self, block_id: &StacksBlockId) -> String {
         format!("{}/v3/blocks/{block_id}/view", self.http_origin)
     }
@@ -821,6 +882,7 @@ mod tests {
     use rand_core::RngCore;
     use stacks_common::bitvec::BitVec;
     use stacks_common::consts::SIGNER_SLOTS_PER_USER;
+    use stacks_common::types::chainstate::BlockHeaderHash;
 
     use super::*;
     use crate::client::tests::{
@@ -1151,6 +1213,40 @@ mod tests {
     }
 
     #[test]
+    fn get_reward_set_calculation_block_should_succeed() {
+        let mock = MockServerClient::new();
+        let calculation_block = GetStackerSetCalculationBlockResponse {
+            reward_cycle: 5,
+            block_id: StacksBlockId([0x01; 32]),
+            block_hash: BlockHeaderHash([0x02; 32]),
+            consensus_hash: ConsensusHash([0x03; 20]),
+            block_height: 100,
+            burn_block_hash: "04".repeat(32),
+            burn_block_height: 200,
+        };
+        let json = serde_json::to_string(&calculation_block).unwrap();
+        let response = format!("HTTP/1.1 200 OK\n\n{json}");
+        let h = spawn(move || mock.client.get_reward_set_calculation_block(5));
+        let request = write_response(mock.server, response.as_bytes());
+        assert!(String::from_utf8_lossy(&request)
+            .starts_with("GET /v3/stacker_set_calculation_block/5 "));
+        assert_eq!(h.join().unwrap().unwrap(), Some(calculation_block.block_id));
+    }
+
+    #[test]
+    fn get_reward_set_calculation_block_is_none_if_the_node_cannot_name_it() {
+        // 404: the node predates the endpoint. 400: no reward set yet, or not calculated by a
+        // Nakamoto block.
+        for status in ["404 Not Found", "400 Bad Request"] {
+            let mock = MockServerClient::new();
+            let response = format!("HTTP/1.1 {status}\n\n");
+            let h = spawn(move || mock.client.get_reward_set_calculation_block(5));
+            write_response(mock.server, response.as_bytes());
+            assert_eq!(h.join().unwrap().unwrap(), None);
+        }
+    }
+
+    #[test]
     fn get_tenure_tip_should_succeed() {
         let mock = MockServerClient::new();
         let consensus_hash = ConsensusHash([15; 20]);
@@ -1210,5 +1306,18 @@ mod tests {
             GlobalConfig::load_from_file("./src/tests/conf/signer-custom-chain-id.toml").unwrap(),
         );
         assert_eq!(mock.client.chain_id, 0x80000100);
+    }
+
+    #[test]
+    fn get_reward_set_calculation_block_fails_on_other_errors() {
+        let mock = MockServerClient::new();
+        let h = spawn(move || mock.client.get_reward_set_calculation_block(5));
+        write_response(mock.server, b"HTTP/1.1 502 Bad Gateway\n\n");
+        assert!(matches!(
+            h.join().unwrap(),
+            Err(ClientError::RequestFailure(
+                reqwest::StatusCode::BAD_GATEWAY
+            ))
+        ));
     }
 }

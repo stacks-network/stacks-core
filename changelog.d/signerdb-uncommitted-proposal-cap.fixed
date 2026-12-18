@@ -1,0 +1,1 @@
+The signer now keeps at most 8 block proposals per tenure in its db that neither it nor the signer set has endorsed (besides the one its node is validating), removing the oldest beyond that.

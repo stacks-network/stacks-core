@@ -2003,10 +2003,17 @@ impl BlockMinerThread {
             )
         } else {
             // look at the current spends
+            let Ok(burnchain_db) = burnchain.open_burnchain_db(false).map_err(|e| {
+                warn!("Failed to open burnchain DB: {e:?}");
+                e
+            }) else {
+                return config_file_burn_fee_cap;
+            };
             let Ok(unconfirmed_burn_dist) = miner_stats
                 .get_unconfirmed_burn_distribution(
                     burnchain,
                     sortdb,
+                    &burnchain_db,
                     &active_miners_and_commits,
                     unconfirmed_block_commits,
                     recipients,
