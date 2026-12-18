@@ -2375,6 +2375,136 @@ fn test_find_next_missing_transactions() {
     assert!(next_page_opt.is_none());
 }
 
+/// Recording a measured execution cost for a mempool transaction raises each dimension of its
+/// highest measured costs separately, and never lowers one.
+#[test]
+fn test_update_tx_highest_measured_costs() {
+    let mut chainstate = TestChainstateBuilder::new_testnet(function_name!()).build();
+    let chainstate_path = chainstate_path(function_name!());
+    let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
+
+    let pk = StacksPrivateKey::random();
+    let mut tx = StacksTransaction {
+        version: TransactionVersion::Testnet,
+        chain_id: 0x80000000,
+        auth: TransactionAuth::from_p2pkh(&pk).unwrap(),
+        anchor_mode: TransactionAnchorMode::Any,
+        post_condition_mode: TransactionPostConditionMode::Allow,
+        post_conditions: vec![],
+        payload: TransactionPayload::TokenTransfer(
+            StacksAddress::new(1, Hash160([0xff; 20]))
+                .unwrap()
+                .to_account_principal(),
+            123,
+            TokenTransferMemo([0u8; 34]),
+        ),
+    };
+    tx.set_tx_fee(1000);
+    tx.set_origin_nonce(0);
+    let txid = tx.txid();
+    let origin_addr = tx.origin_address();
+
+    let mut mempool_tx = mempool.tx_begin().unwrap();
+    MemPoolDB::try_add_tx(
+        &mut mempool_tx,
+        &mut chainstate,
+        &ConsensusHash([0x1; 20]),
+        &BlockHeaderHash([0x2; 32]),
+        false, // don't resolve the above chain tip since it doesn't exist
+        &txid,
+        tx.serialize_to_vec(),
+        tx.get_tx_fee(),
+        10,
+        &origin_addr,
+        0,
+        &origin_addr,
+        0,
+        None,
+    )
+    .unwrap();
+    mempool_tx.commit().unwrap();
+
+    let recorded_costs = |mempool: &MemPoolDB| {
+        MemPoolDB::get_tx(mempool.conn(), &txid)
+            .unwrap()
+            .expect("The transaction must stay in the mempool")
+            .metadata
+            .highest_measured_costs
+    };
+    assert_eq!(
+        recorded_costs(&mempool),
+        None,
+        "a new mempool transaction must have no measured costs"
+    );
+
+    let read_heavy = ExecutionCost {
+        runtime: 500,
+        read_count: 40,
+        read_length: 4_000,
+        write_count: 1,
+        write_length: 10,
+    };
+    mempool
+        .update_tx_highest_measured_costs(&[(txid.clone(), read_heavy.clone())])
+        .unwrap();
+    assert_eq!(
+        recorded_costs(&mempool),
+        Some(read_heavy),
+        "the first measured cost must be recorded as it is"
+    );
+
+    let write_heavy = ExecutionCost {
+        runtime: 400,
+        read_count: 2,
+        read_length: 20,
+        write_count: 30,
+        write_length: 3_000,
+    };
+    let highest_of_both = ExecutionCost {
+        runtime: 500,
+        read_count: 40,
+        read_length: 4_000,
+        write_count: 30,
+        write_length: 3_000,
+    };
+    mempool
+        .update_tx_highest_measured_costs(&[(txid.clone(), write_heavy)])
+        .unwrap();
+    assert_eq!(
+        recorded_costs(&mempool),
+        Some(highest_of_both.clone()),
+        "each dimension must hold the highest value of the costs measured so far"
+    );
+
+    mempool
+        .update_tx_highest_measured_costs(&[(txid.clone(), ExecutionCost::runtime(1))])
+        .unwrap();
+    assert_eq!(
+        recorded_costs(&mempool),
+        Some(highest_of_both),
+        "a lower measured cost must not lower the recorded costs"
+    );
+
+    // A cost for a transaction that is not in the mempool is recorded nowhere. It is higher in
+    // every dimension than what is recorded, so it would show on any transaction it reached.
+    let txs_before = MemPoolDB::get_all_txs(mempool.conn()).unwrap();
+    let higher_than_all = ExecutionCost {
+        runtime: 1_000,
+        read_count: 100,
+        read_length: 10_000,
+        write_count: 100,
+        write_length: 10_000,
+    };
+    mempool
+        .update_tx_highest_measured_costs(&[(Txid([0x11; 32]), higher_than_all)])
+        .unwrap();
+    assert_eq!(
+        MemPoolDB::get_all_txs(mempool.conn()).unwrap(),
+        txs_before,
+        "a cost measured for a transaction that is not in the mempool must leave the mempool's transactions unchanged"
+    );
+}
+
 #[test]
 fn test_drop_and_blacklist_txs_by_time() {
     let mut chainstate = TestChainstateBuilder::new_testnet(function_name!()).build();

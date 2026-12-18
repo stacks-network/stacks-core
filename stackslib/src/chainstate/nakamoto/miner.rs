@@ -966,6 +966,23 @@ impl BlockBuilder for NakamotoBlockBuilder {
     }
 }
 
+/// What a transaction consumed, given the block's cost before and after it ran.
+fn compute_measured_cost(
+    tx: &StacksTransaction,
+    cost_before: &ExecutionCost,
+    mut cost_after: ExecutionCost,
+) -> Option<ExecutionCost> {
+    if cost_after.sub(cost_before).is_ok() {
+        Some(cost_after)
+    } else {
+        warn!(
+            "Failed to compute measured cost of transaction {}",
+            tx.txid()
+        );
+        None
+    }
+}
+
 /// Turn a failed `TransactionProcessor::process()` into the `TransactionResult` the mempool walk
 /// acts on. `cost_before` is the block's cost before the transaction ran.
 ///
@@ -980,6 +997,7 @@ fn parse_process_transaction_error(
     e: Error,
     contract_limit_percentage: u8,
 ) -> TransactionResult {
+    let cost_after = clarity_tx.cost_so_far();
     clarity_tx.reset_cost(cost_before.clone());
     let (is_problematic, e) = TransactionResult::is_problematic(tx, e, clarity_tx.get_epoch());
     if is_problematic {
@@ -987,11 +1005,18 @@ fn parse_process_transaction_error(
     } else {
         match e {
             // The receipt check decided this block has no room left for the receipt. The
-            // transaction may well fit in the next block.
-            Error::TxWouldNotFitError => TransactionResult::skipped_due_to_error(tx, e),
+            // transaction may well fit in the next block. It ran to completion, so what it
+            // consumed is its whole cost.
+            Error::TxWouldNotFitError => TransactionResult::skipped_after_execution(
+                tx,
+                e,
+                compute_measured_cost(tx, cost_before, cost_after),
+            ),
             Error::CostOverflowError(context) => {
                 let cost_so_far_percentage =
                     context.budget.proportion_largest_dimension(&context.before);
+                let measured_cost =
+                    compute_measured_cost(tx, &context.before, context.after.clone());
                 if cost_so_far_percentage < TX_BLOCK_LIMIT_PROPORTION_HEURISTIC {
                     warn!(
                             "Transaction {} consumed over {}% of block budget, marking as invalid; budget was {}",
@@ -999,13 +1024,6 @@ fn parse_process_transaction_error(
                             100 - TX_BLOCK_LIMIT_PROPORTION_HEURISTIC,
                             context.budget,
                     );
-                    let mut measured_cost = context.after;
-                    let measured_cost = if measured_cost.sub(&context.before).is_ok() {
-                        Some(measured_cost)
-                    } else {
-                        warn!("Failed to compute measured cost of a too big transaction");
-                        None
-                    };
                     TransactionResult::error(tx, Error::TransactionTooBigError(measured_cost))
                 } else if cost_so_far_percentage < contract_limit_percentage.into() {
                     warn!(
@@ -1013,7 +1031,11 @@ fn parse_process_transaction_error(
                         "contract_limit_percentage" => contract_limit_percentage,
                         "total_budget" => %context.budget
                     );
-                    TransactionResult::skipped_due_to_error(tx, Error::BlockCostLimitError)
+                    TransactionResult::skipped_after_execution(
+                        tx,
+                        Error::BlockCostLimitError,
+                        measured_cost,
+                    )
                 } else {
                     warn!(
                         "Transaction {} reached block cost {}; budget was {}",
@@ -1021,7 +1043,11 @@ fn parse_process_transaction_error(
                         context.after,
                         context.budget,
                     );
-                    TransactionResult::skipped_due_to_error(tx, Error::BlockTooBigError)
+                    TransactionResult::skipped_after_execution(
+                        tx,
+                        Error::BlockTooBigError,
+                        measured_cost,
+                    )
                 }
             }
             _ => TransactionResult::error(tx, e),

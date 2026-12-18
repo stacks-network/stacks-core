@@ -486,6 +486,11 @@ pub struct MemPoolTxMetadata {
     pub last_known_sponsor_nonce: Option<u64>,
     pub accept_time: u64,
     pub time_estimate_ms: Option<u64>,
+    /// For each cost dimension, the highest value the miner has measured for this transaction in
+    /// any run, if it has run it. A run that completed counts with its whole cost, and a run that
+    /// exceeded the cost budget with what the transaction had consumed when it was stopped. The
+    /// dimensions can come from different runs, so no single run need have cost this much.
+    pub highest_measured_costs: Option<ExecutionCost>,
 }
 
 impl MemPoolTxMetadata {
@@ -639,6 +644,7 @@ impl FromRow<MemPoolTxMetadata> for MemPoolTxMetadata {
         let last_known_sponsor_nonce = u64::from_column(row, "last_known_sponsor_nonce")?;
         let last_known_origin_nonce = u64::from_column(row, "last_known_origin_nonce")?;
         let time_estimate_ms: Option<u64> = row.get("time_estimate_ms")?;
+        let highest_measured_costs: Option<ExecutionCost> = row.get("highest_measured_costs")?;
 
         Ok(MemPoolTxMetadata {
             txid,
@@ -655,6 +661,7 @@ impl FromRow<MemPoolTxMetadata> for MemPoolTxMetadata {
             last_known_sponsor_nonce,
             accept_time,
             time_estimate_ms,
+            highest_measured_costs,
         })
     }
 }
@@ -873,6 +880,15 @@ const MEMPOOL_SCHEMA_8_NONCE_SORTING: &[&str] = &[
     "#,
     r#"
     INSERT INTO schema_version (version) VALUES (8)
+    "#,
+];
+
+const MEMPOOL_SCHEMA_9_HIGHEST_MEASURED_COSTS: &[&str] = &[
+    r#"
+    ALTER TABLE mempool ADD COLUMN highest_measured_costs TEXT;
+    "#,
+    r#"
+    INSERT INTO schema_version (version) VALUES (9)
     "#,
 ];
 
@@ -1240,6 +1256,9 @@ impl MemPoolDB {
                     MemPoolDB::instantiate_schema_8(tx)?;
                 }
                 8 => {
+                    MemPoolDB::instantiate_schema_9(tx)?;
+                }
+                9 => {
                     break;
                 }
                 _ => {
@@ -1330,6 +1349,16 @@ impl MemPoolDB {
     #[cfg_attr(test, mutants::skip)]
     fn instantiate_schema_8(tx: &DBTx) -> Result<(), db_error> {
         for sql_exec in MEMPOOL_SCHEMA_8_NONCE_SORTING {
+            tx.execute_batch(sql_exec)?;
+        }
+
+        Ok(())
+    }
+
+    /// Add the highest measured execution costs of mempool transactions
+    #[cfg_attr(test, mutants::skip)]
+    fn instantiate_schema_9(tx: &DBTx) -> Result<(), db_error> {
+        for sql_exec in MEMPOOL_SCHEMA_9_HIGHEST_MEASURED_COSTS {
             tx.execute_batch(sql_exec)?;
         }
 
@@ -2657,6 +2686,39 @@ impl MemPoolDB {
             mempool_tx
                 .tx
                 .execute(sql, params![time_estimate_ms, txid])?;
+        }
+        mempool_tx.commit()?;
+
+        Ok(())
+    }
+
+    /// Record execution costs measured for the supplied txs in the mempool db. Each dimension of
+    /// a tx's highest measured costs is raised to the supplied value, if that is higher. Txs that
+    /// are not in the mempool are skipped.
+    pub fn update_tx_highest_measured_costs(
+        &mut self,
+        txs: &[(Txid, ExecutionCost)],
+    ) -> Result<(), db_error> {
+        let select_sql = "SELECT highest_measured_costs FROM mempool WHERE txid = ?";
+        let update_sql = "UPDATE mempool SET highest_measured_costs = ? WHERE txid = ?";
+        // The costs are read and written in the same transaction, so that no other writer can
+        // change them in between.
+        let mempool_tx = self.tx_begin()?;
+        for (txid, measured_cost) in txs.iter() {
+            let recorded: Option<Option<ExecutionCost>> = mempool_tx
+                .tx
+                .query_row(select_sql, params![txid], |row| row.get(0))
+                .optional()?;
+            let Some(recorded) = recorded else {
+                continue;
+            };
+            let highest = match recorded.clone() {
+                Some(recorded) => ExecutionCost::max_cost(recorded, measured_cost.clone()),
+                None => measured_cost.clone(),
+            };
+            if recorded.as_ref() != Some(&highest) {
+                mempool_tx.tx.execute(update_sql, params![highest, txid])?;
+            }
         }
         mempool_tx.commit()?;
 
