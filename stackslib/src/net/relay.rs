@@ -23,7 +23,10 @@ use clarity::vm::types::{QualifiedContractIdentifier, StacksAddressExtensions};
 use clarity::vm::ClarityVersion;
 use rand::prelude::*;
 use rand::{thread_rng, Rng};
-use stacks_common::codec::MAX_PAYLOAD_LEN;
+use stacks_common::codec::{
+    MAX_MESSAGE_LEN, MAX_PAYLOAD_LEN, MAX_RELAYERS_LEN, PREAMBLE_ENCODED_SIZE,
+    RELAY_DATA_ENCODED_SIZE,
+};
 use stacks_common::types::chainstate::{BurnchainHeaderHash, StacksBlockId};
 use stacks_common::types::StacksEpochId;
 use stacks_common::util::hash::Sha512Trunc256Sum;
@@ -53,6 +56,16 @@ use crate::net::stackerdb::{
     StackerDBs,
 };
 use crate::net::{Error as net_error, *};
+
+/// The largest `NakamotoBlocksData` encoding that one p2p message can carry. A relayed message
+/// carries up to `MAX_RELAYERS_LEN` relayers, after their 4-byte count, and a message whose
+/// `payload_len` (its relayers, message type ID, and payload) is at most
+/// `MAX_MESSAGE_LEN - PREAMBLE_ENCODED_SIZE` passes both of a receiver's size checks. That is the
+/// check `StacksMessage` decoding applies, the stricter of the two: the connection's check on the
+/// wire only requires `payload_len < MAX_MESSAGE_LEN`. Bounding by the stricter one keeps every
+/// message decodable however it is read.
+const MAX_NAKAMOTO_BLOCKS_DATA_LEN: u32 =
+    MAX_MESSAGE_LEN - PREAMBLE_ENCODED_SIZE - (4 + MAX_RELAYERS_LEN * RELAY_DATA_ENCODED_SIZE) - 1;
 
 /// Unconfirmed microblocks to relay and neighbors that supplied invalid data.
 struct PreprocessedMicroblocks {
@@ -2658,6 +2671,45 @@ impl Relayer {
         Ok(ret)
     }
 
+    /// Split Nakamoto blocks into the `NakamotoBlocksData` messages that push them, in order.
+    /// Each message holds at most `NAKAMOTO_BLOCKS_PUSHED_MAX` blocks, and its encoding is at
+    /// most `MAX_NAKAMOTO_BLOCKS_DATA_LEN` bytes, so that a peer accepts it; a peer drops the
+    /// connection on a message it cannot decode. A block too large for a message by itself is
+    /// left out: it cannot be pushed, and peers can still download it.
+    fn make_nakamoto_blocks_messages(blocks: Vec<NakamotoBlock>) -> Vec<NakamotoBlocksData> {
+        let max_len = u64::from(MAX_NAKAMOTO_BLOCKS_DATA_LEN);
+        // encoded length of the last message: the 4-byte block count, then the blocks
+        let mut last_len = 0u64;
+        let mut msgs: Vec<NakamotoBlocksData> = vec![];
+        for block in blocks.into_iter() {
+            let block_len = block.serialize_to_vec().len() as u64;
+            if 4 + block_len > max_len {
+                warn!(
+                    "Will not push Nakamoto block: it does not fit in a p2p message";
+                    "stacks_block_id" => %block.block_id(),
+                    "block_len" => block_len,
+                );
+                continue;
+            }
+            match msgs.last_mut() {
+                Some(last)
+                    if last.blocks.len() < NAKAMOTO_BLOCKS_PUSHED_MAX as usize
+                        && last_len + block_len <= max_len =>
+                {
+                    last.blocks.push(block);
+                    last_len += block_len;
+                }
+                _ => {
+                    msgs.push(NakamotoBlocksData {
+                        blocks: vec![block],
+                    });
+                    last_len = 4 + block_len;
+                }
+            }
+        }
+        msgs
+    }
+
     #[cfg_attr(test, mutants::skip)]
     /// Relay Nakamoto blocks.
     /// By default, only sends them if we don't have them yet.
@@ -2698,7 +2750,8 @@ impl Relayer {
                 continue;
             }
 
-            let relay_blocks_set: HashMap<_, _> = blocks
+            let mut relay_block_ids = HashSet::new();
+            let relay_blocks: Vec<_> = blocks
                 .into_iter()
                 .filter(|blk| {
                     // don't relay blocks for non-recent tenures
@@ -2723,10 +2776,8 @@ impl Relayer {
                     }
                     true
                 })
-                .map(|blk| (blk.block_id(), blk))
+                .filter(|blk| relay_block_ids.insert(blk.block_id()))
                 .collect();
-
-            let relay_blocks: Vec<_> = relay_blocks_set.into_values().collect();
 
             debug!(
                 "{:?}: Forward {} Nakamoto blocks from {:?}",
@@ -2752,11 +2803,11 @@ impl Relayer {
                 );
             }
 
-            let msg = StacksMessageType::NakamotoBlocks(NakamotoBlocksData {
-                blocks: relay_blocks,
-            });
-            if let Err(e) = self.p2p.broadcast_message(relayers, msg) {
-                warn!("Failed to broadcast Nakamoto blocks: {:?}", &e);
+            for blocks_data in Self::make_nakamoto_blocks_messages(relay_blocks) {
+                let msg = StacksMessageType::NakamotoBlocks(blocks_data);
+                if let Err(e) = self.p2p.broadcast_message(relayers.clone(), msg) {
+                    warn!("Failed to broadcast Nakamoto blocks: {:?}", &e);
+                }
             }
         }
 
@@ -3400,9 +3451,15 @@ impl PeerNetwork {
 mod tests {
     use std::sync::mpsc::TryRecvError;
 
-    use stacks_common::util::secp256k1::MessageSignature;
+    use stacks_common::bitvec::BitVec;
+    use stacks_common::codec::{read_next, StacksMessageCodec};
+    use stacks_common::types::net::PeerAddress;
+    use stacks_common::util::hash::{Hash160, MerkleTree};
+    use stacks_common::util::secp256k1::{MessageSignature, Secp256k1PrivateKey};
 
     use super::*;
+    use crate::chainstate::nakamoto::NakamotoBlockHeader;
+    use crate::chainstate::stacks::MAX_EPOCH_SIZE;
     use crate::net::p2p::{NetworkHandle, NetworkRequest};
 
     /// An HTTP-uploaded StackerDB chunk is broadcast to peers whether or not an event observer
@@ -3436,5 +3493,159 @@ mod tests {
             request => panic!("unexpected network request: {request:?}"),
         }
         assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// A Nakamoto block with no transactions whose encoding is exactly `len` bytes, padded with
+    /// signer signatures (65 bytes each) and the PoX treatment bit vector (1 byte per 8 bits).
+    fn block_of_len(chain_length: u64, len: u64) -> NakamotoBlock {
+        let mut header = NakamotoBlockHeader::empty();
+        header.chain_length = chain_length;
+        header.tx_merkle_root = MerkleTree::<Sha512Trunc256Sum>::new(&[]).root();
+        let base = NakamotoBlock {
+            header: header.clone(),
+            txs: vec![],
+        }
+        .serialize_to_vec()
+        .len() as u64;
+        let extra = len - base;
+        header.signer_signature = vec![MessageSignature::empty(); (extra / 65) as usize];
+        let bitvec_bytes = 1 + u16::try_from(extra % 65).unwrap();
+        header.pox_treatment = BitVec::zeros(8 * bitvec_bytes).unwrap();
+        let block = NakamotoBlock {
+            header,
+            txs: vec![],
+        };
+        assert_eq!(block.serialize_to_vec().len() as u64, len);
+        block
+    }
+
+    /// Encode `blocks` in one message relayed through the most relayers a message can carry, and
+    /// decode it with the strictest of the size checks a peer applies. Returns the decoded
+    /// blocks, or the decoding error.
+    fn push_through_peer(blocks: Vec<NakamotoBlock>) -> Result<Vec<NakamotoBlock>, String> {
+        let mut msg = StacksMessage::new(
+            1,
+            1,
+            2,
+            &BurnchainHeaderHash([0x22; 32]),
+            1,
+            &BurnchainHeaderHash([0x11; 32]),
+            StacksMessageType::NakamotoBlocks(NakamotoBlocksData { blocks }),
+        );
+        let relayer_addr = |i: u32| NeighborAddress {
+            addrbytes: PeerAddress([0u8; 16]),
+            port: 0,
+            public_key_hash: Hash160([u8::try_from(i).unwrap(); 20]),
+        };
+        msg.relayers = (1..MAX_RELAYERS_LEN)
+            .map(|i| RelayData {
+                peer: relayer_addr(i),
+                seq: 0,
+            })
+            .collect();
+        msg.sign_relay(&Secp256k1PrivateKey::random(), 0, &relayer_addr(0))
+            .unwrap();
+        assert_eq!(msg.relayers.len(), MAX_RELAYERS_LEN as usize);
+
+        let bytes = msg.serialize_to_vec();
+        let decoded: StacksMessage = read_next(&mut &bytes[..]).map_err(|e| format!("{e:?}"))?;
+        match decoded.payload {
+            StacksMessageType::NakamotoBlocks(data) => Ok(data.blocks),
+            payload => panic!("unexpected payload: {payload:?}"),
+        }
+    }
+
+    /// Check that `msgs` are accepted by a peer and carry exactly `blocks`, in order.
+    fn check_messages(msgs: Vec<NakamotoBlocksData>, blocks: &[NakamotoBlock]) {
+        let mut received = vec![];
+        for msg in msgs.into_iter() {
+            assert!(msg.blocks.len() <= NAKAMOTO_BLOCKS_PUSHED_MAX as usize);
+            received.extend(push_through_peer(msg.blocks).unwrap());
+        }
+        assert_eq!(received, blocks);
+    }
+
+    /// Blocks of 2 MiB each, more than one message can carry, are split into messages that a
+    /// peer accepts, in order, with none lost.
+    #[test]
+    fn nakamoto_blocks_messages_split_by_bytes() {
+        let blocks: Vec<_> = (0..20)
+            .map(|i| block_of_len(i, MAX_EPOCH_SIZE.into()))
+            .collect();
+        assert!(push_through_peer(blocks.clone()).is_err());
+
+        let msgs = Relayer::make_nakamoto_blocks_messages(blocks.clone());
+        assert_eq!(msgs.len(), 3);
+        check_messages(msgs, &blocks);
+    }
+
+    /// More blocks than `NAKAMOTO_BLOCKS_PUSHED_MAX` are split into messages that a peer accepts,
+    /// in order, with none lost.
+    #[test]
+    fn nakamoto_blocks_messages_split_by_count() {
+        let max = u64::from(NAKAMOTO_BLOCKS_PUSHED_MAX);
+        let blocks: Vec<_> = (0..2 * max + 1).map(|i| block_of_len(i, 500)).collect();
+        assert!(push_through_peer(blocks.clone()).is_err());
+
+        let msgs = Relayer::make_nakamoto_blocks_messages(blocks.clone());
+        assert_eq!(
+            msgs.iter().map(|m| m.blocks.len()).collect::<Vec<_>>(),
+            vec![32, 32, 1]
+        );
+        check_messages(msgs, &blocks);
+    }
+
+    /// Blocks whose message is exactly `MAX_NAKAMOTO_BLOCKS_DATA_LEN` bytes go in one message,
+    /// which a peer accepts; one byte more and they are split. One byte more is also what a peer
+    /// rejects, so the bound is exact.
+    #[test]
+    fn nakamoto_blocks_messages_split_at_max_len() {
+        let max_len = u64::from(MAX_NAKAMOTO_BLOCKS_DATA_LEN);
+        let first = block_of_len(0, 1000);
+        let fits = block_of_len(1, max_len - 4 - 1000);
+        let msgs = Relayer::make_nakamoto_blocks_messages(vec![first.clone(), fits.clone()]);
+        assert_eq!(msgs.len(), 1);
+        check_messages(msgs, &[first.clone(), fits]);
+
+        let one_over = block_of_len(1, max_len - 4 - 1000 + 1);
+        assert!(push_through_peer(vec![first.clone(), one_over.clone()]).is_err());
+        let msgs = Relayer::make_nakamoto_blocks_messages(vec![first.clone(), one_over.clone()]);
+        assert_eq!(msgs.len(), 2);
+        check_messages(msgs, &[first, one_over]);
+    }
+
+    /// A block whose message by itself is exactly `MAX_NAKAMOTO_BLOCKS_DATA_LEN` bytes is pushed
+    /// alone; a block one byte larger, which a peer rejects even alone, is left out, and the
+    /// blocks around it are still pushed.
+    #[test]
+    fn nakamoto_blocks_messages_single_large_block() {
+        let max_len = u64::from(MAX_NAKAMOTO_BLOCKS_DATA_LEN);
+        let largest = block_of_len(1, max_len - 4);
+        let too_large = block_of_len(2, max_len - 4 + 1);
+        assert!(push_through_peer(vec![too_large.clone()]).is_err());
+
+        let small_1 = block_of_len(0, 500);
+        let small_2 = block_of_len(3, 500);
+        let msgs = Relayer::make_nakamoto_blocks_messages(vec![
+            small_1.clone(),
+            largest.clone(),
+            too_large,
+            small_2.clone(),
+        ]);
+        assert_eq!(
+            msgs.iter().map(|m| m.blocks.len()).collect::<Vec<_>>(),
+            vec![1, 1, 1]
+        );
+        check_messages(msgs, &[small_1, largest, small_2]);
+    }
+
+    /// Blocks that fit in one message are pushed in one message, as before.
+    #[test]
+    fn nakamoto_blocks_messages_small_batch_unchanged() {
+        let blocks: Vec<_> = (0..3).map(|i| block_of_len(i, 500)).collect();
+        let msgs = Relayer::make_nakamoto_blocks_messages(blocks.clone());
+        assert_eq!(msgs.len(), 1);
+        check_messages(msgs, &blocks);
+        assert!(Relayer::make_nakamoto_blocks_messages(vec![]).is_empty());
     }
 }
