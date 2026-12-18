@@ -21,7 +21,8 @@
 //! - any message we can encode decodes back to the same message, through both
 //!   `StacksMessage::consensus_deserialize()` and the path the node uses for received bytes
 //!   (`StacksP2P::read_preamble()` followed by `StacksP2P::read_payload()`);
-//! - decoding arbitrary or corrupted bytes never panics;
+//! - decoding corrupted messages, or random bytes in place of a preamble or a payload, never
+//!   panics;
 //! - whenever corrupted bytes do decode, the result can be encoded again, and decoding that gives
 //!   back the same message.
 
@@ -36,7 +37,7 @@ use proptest::prelude::*;
 use proptest::sample::{select, subsequence, Index};
 use stacks_common::bitvec::BitVec;
 use stacks_common::codec::{
-    StacksMessageCodec, MAX_MESSAGE_LEN, MAX_PAYLOAD_LEN, MAX_RELAYERS_LEN,
+    StacksMessageCodec, MAX_MESSAGE_LEN, MAX_PAYLOAD_LEN, MAX_RELAYERS_LEN, PREAMBLE_ENCODED_SIZE,
 };
 use stacks_common::types::chainstate::{BurnchainHeaderHash, StacksAddress, StacksBlockId};
 use stacks_common::types::net::PeerAddress;
@@ -62,7 +63,7 @@ use crate::net::{
     NakamotoInvData, NatPunchData, NeighborAddress, NeighborsData, PingData, PongData, PoxInvData,
     Preamble, ProtocolFamily, RelayData, StackerDBChunkInvData, StackerDBGetChunkData,
     StackerDBGetChunkInvData, StackerDBHandshakeData, StackerDBPushChunkData, StacksMessage,
-    StacksMessageType, StacksP2P, BLOCKS_AVAILABLE_MAX_LEN, BLOCKS_PUSHED_MAX,
+    StacksMessageID, StacksMessageType, StacksP2P, BLOCKS_AVAILABLE_MAX_LEN, BLOCKS_PUSHED_MAX,
     GETPOXINV_MAX_BITLEN, MAX_NEIGHBORS_DATA_LEN, NAKAMOTO_BLOCKS_PUSHED_MAX,
 };
 use crate::util_lib::strings::UrlString;
@@ -107,6 +108,13 @@ static NAKAMOTO_BLOCKS: LazyLock<Vec<NakamotoBlock>> = LazyLock::new(|| {
                 &Secp256k1PrivateKey::from_seed(&[seed]),
             )
         })
+        .collect()
+});
+
+/// Every message ID the decoder accepts
+static MESSAGE_IDS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    (0..=u8::MAX)
+        .filter(|id| StacksMessageID::consensus_deserialize(&mut &[*id][..]).is_ok())
         .collect()
 });
 
@@ -580,18 +588,25 @@ proptest! {
         check_decode(&bytes)?;
     }
 
-    /// Arbitrary bytes never make decoding panic
+    /// Arbitrary bytes where a preamble should be never make decoding panic.
+    ///
+    /// The preamble is the first thing decoded from a peer, and random bytes almost never form a
+    /// valid one, so this exercises the preamble decoder's rejections. Random bytes behind a valid
+    /// preamble are covered by `prop_arbitrary_payload`.
     #[test]
-    fn prop_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..2048)) {
+    fn prop_arbitrary_preamble(
+        bytes in prop::collection::vec(any::<u8>(), 0..=2 * PREAMBLE_ENCODED_SIZE as usize),
+    ) {
         check_decode(&bytes)?;
     }
 
-    /// A valid preamble and no relayers, followed by any message ID and arbitrary bytes, never
-    /// makes decoding panic. This sends random input into each message type's decoder.
+    /// A valid preamble and no relayers, followed by a message ID and arbitrary bytes, never
+    /// makes decoding panic. This sends random input into each message type's decoder. Most cases
+    /// use a valid message ID, since an unknown one is rejected straight away.
     #[test]
     fn prop_arbitrary_payload(
         preamble in arb_preamble(),
-        message_id in any::<u8>(),
+        message_id in prop_oneof![9 => select(MESSAGE_IDS.clone()), 1 => any::<u8>()],
         rest in prop::collection::vec(any::<u8>(), 0..2048),
     ) {
         let mut body = vec![0u8; EMPTY_RELAYERS_LEN];
