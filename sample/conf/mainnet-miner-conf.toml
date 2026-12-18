@@ -298,7 +298,8 @@ wallet_name = "<YOUR_BITCOIN_WALLET_NAME>"
 # Units: percentage (0-100)
 # tenure_extend_cost_threshold = 50
 
-# Maximum total size of all blocks in a tenure.
+# Maximum total size of the transactions in a tenure (block headers and
+# signer signatures are not counted).
 # Default: 10_485_760 (10 MB)
 # Units: bytes
 # max_tenure_bytes = 10485760
