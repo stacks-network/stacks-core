@@ -1508,9 +1508,12 @@ impl ClarityDatabase<'_> {
             })?)
     }
 
+    /// The matured reward of the block at `block_height`, or `None` if it has not matured yet.
+    /// `epoch_id` is the epoch the calling transaction is evaluated in.
     pub fn get_block_reward(
         &mut self,
         block_height: u32,
+        epoch_id: StacksEpochId,
     ) -> Result<Option<u128>, VmExecutionError> {
         if block_height == 0 {
             return Ok(None);
@@ -1518,23 +1521,90 @@ impl ClarityDatabase<'_> {
 
         let cur_height: u64 = self.get_current_block_height().into();
 
-        // reward for the *child* of this block must have matured, since that determines the
-        // streamed tx fee reward portion
+        // In epoch 2.x, the block at height `block_height + MINER_REWARD_MATURITY + 1` writes
+        // this block's reward, so it is visible from the block after that one.
         if ((block_height + 1) as u64) + MINER_REWARD_MATURITY >= cur_height {
             return Ok(None);
         }
 
         let id_bhh = self.get_index_block_header_hash(block_height)?;
         let query_tip = self.eval_tip_block_id()?;
-        let epoch = self.get_stacks_epoch_for_block(&id_bhh)?;
+        let block_epoch = self.get_stacks_epoch_for_block(&id_bhh)?;
+        if epoch_id.checks_block_reward_is_written()
+            && !self.is_block_reward_written_at_eval_tip(block_height, block_epoch)?
+        {
+            return Ok(None);
+        }
+
         let reward: u128 = self
             .headers_db
-            .get_tokens_earned_for_block(&id_bhh, &query_tip, &epoch)
+            .get_tokens_earned_for_block(&id_bhh, &query_tip, &block_epoch)
             .ok_or_else(|| {
                 VmInternalError::Expect("FATAL: matured block has no recorded reward".into())
             })?;
 
         Ok(Some(reward))
+    }
+
+    /// Whether the eval tip's fork has written the reward of the block at `block_height`.
+    ///
+    /// Nakamoto writes a tenure's reward when the tenure `MINER_REWARD_MATURITY` coinbase
+    /// heights later starts, after that tenure-start block's transactions run. So the reward is
+    /// visible once the eval tip is in that later tenure.
+    fn is_block_reward_written_at_eval_tip(
+        &mut self,
+        block_height: u32,
+        block_epoch: StacksEpochId,
+    ) -> Result<bool, VmExecutionError> {
+        if !block_epoch.uses_nakamoto_blocks() {
+            // An epoch 2.x block writes the reward of the block `MINER_REWARD_MATURITY + 1`
+            // below it. Both heights checked here are below the current height, per the
+            // check in `get_block_reward`.
+            let epoch_2_writer_height = block_height + MINER_REWARD_MATURITY as u32 + 1;
+            if !self.is_nakamoto_block(epoch_2_writer_height)? {
+                return Ok(true);
+            }
+            // The first Nakamoto tenure writes the reward of the block `MINER_REWARD_MATURITY`
+            // below itself, so no block writes the reward of the block that far below the
+            // last epoch 2.x block.
+            if !self.is_nakamoto_block(epoch_2_writer_height - 1)? {
+                return Ok(false);
+            }
+        }
+
+        let current_tenure = self.get_tenure_height()?;
+        // At a tenure-start block the current tenure is not queryable yet: the eval tip is
+        // still in the previous tenure. Read-only calls run as their tip, so at a
+        // tenure-start tip they do not see the reward that tip wrote.
+        let eval_tip_tenure = if self
+            .get_block_height_for_tenure_height(current_tenure)?
+            .is_some()
+        {
+            current_tenure
+        } else {
+            current_tenure.saturating_sub(1)
+        };
+        let Some(first_unwritten_tenure) = eval_tip_tenure
+            .checked_sub(MINER_REWARD_MATURITY as u32)
+            .map(|tenure| tenure + 1)
+        else {
+            return Ok(false);
+        };
+        let first_unwritten_height = self
+            .get_block_height_for_tenure_height(first_unwritten_tenure)?
+            .ok_or_else(|| {
+                VmInternalError::Expect("FATAL: no tenure-start block for a past tenure".into())
+            })?;
+        Ok(block_height < first_unwritten_height)
+    }
+
+    /// Whether the block at `block_height`, which must be below the current height, is a
+    /// Nakamoto block.
+    fn is_nakamoto_block(&mut self, block_height: u32) -> Result<bool, VmExecutionError> {
+        let id_bhh = self.get_index_block_header_hash(block_height)?;
+        Ok(self
+            .get_stacks_epoch_for_block(&id_bhh)?
+            .uses_nakamoto_blocks())
     }
 
     pub fn get_stx_btc_ops_processed(&mut self) -> Result<u64, VmExecutionError> {

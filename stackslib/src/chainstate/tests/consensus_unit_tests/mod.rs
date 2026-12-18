@@ -27,5 +27,6 @@ mod epoch_41_local_trait_lookup;
 mod epoch_41_reserved_names;
 mod epoch_41_restrict_assets;
 mod epoch_41_tuple_supertype;
+mod epoch_42_block_reward_maturity;
 mod epoch_42_get_bitcoin_tx_output_tx_structure;
 mod special_map;
