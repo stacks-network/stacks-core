@@ -309,10 +309,12 @@ pub enum DropReason {
     Unknown,
     /// The peer has been unresponsive for too long
     Unresponsive {
-        /// The configured timeout in seconds
+        /// The timeout that expired, in seconds
         timeout: u64,
-        /// The last time the peer was responsive
-        last_seen: u64,
+        /// When the timeout started counting: when we started connecting to a connecting peer,
+        /// when the connection was set up for an unauthenticated peer, and when we last heard
+        /// from an authenticated peer
+        since: u64,
         /// The status of the peer at the time of deregistration
         status: PeerStatus,
     },
@@ -340,11 +342,22 @@ impl std::fmt::Display for DropReason {
             DropReason::Unknown => write!(f, "Unknown"),
             DropReason::Unresponsive {
                 timeout,
-                last_seen,
+                since,
                 status,
-            } => {
-                write!(f, "{status} Peer was unresponsive for longer than {timeout} seconds: last seen at {last_seen}")
-            }
+            } => match status {
+                PeerStatus::Connecting => write!(
+                    f,
+                    "{status} Peer did not connect within {timeout} seconds: connecting since {since}"
+                ),
+                PeerStatus::Unauthenticated => write!(
+                    f,
+                    "{status} Peer did not complete the handshake within {timeout} seconds: connected since {since}"
+                ),
+                PeerStatus::Authenticated => write!(
+                    f,
+                    "{status} Peer was unresponsive for longer than {timeout} seconds: last seen at {since}"
+                ),
+            },
             DropReason::DeadConnection(msg) => write!(f, "The peer connection is dead: {msg}"),
             DropReason::BannedConnection => write!(f, "The peer connection is banned"),
             DropReason::BrokenConnection(msg) => write!(f, "The peer connection is broken: {msg}"),
@@ -2749,7 +2762,7 @@ impl PeerNetwork {
                     port: peer.nk.port,
                     reason: DropReason::Unresponsive {
                         timeout: self.connection_opts.connect_timeout,
-                        last_seen: peer.timestamp,
+                        since: peer.timestamp,
                         status: PeerStatus::Connecting,
                     },
                     source: DropSource::PeerNetworkDisconnectUnresponsive,
@@ -2760,11 +2773,9 @@ impl PeerNetwork {
         for convo in self.peers.values() {
             if convo.is_authenticated() && convo.stats.last_contact_time > 0 {
                 // have handshaked with this remote peer
-                if convo.stats.last_contact_time
-                    + (convo.peer_heartbeat as u64)
-                    + self.connection_opts.neighbor_request_timeout
-                    < now
-                {
+                let timeout =
+                    u64::from(convo.peer_heartbeat) + self.connection_opts.neighbor_request_timeout;
+                if convo.stats.last_contact_time + timeout < now {
                     // we haven't heard from this peer in too long a time
                     debug!(
                         "{:?}: Disconnect unresponsive authenticated peer {:?}: {} + {} + {} < {}",
@@ -2780,8 +2791,8 @@ impl PeerNetwork {
                         address: convo.peer_addrbytes.clone(),
                         port: convo.peer_port,
                         reason: DropReason::Unresponsive {
-                            timeout: self.connection_opts.timeout,
-                            last_seen: convo.peer_heartbeat.into(),
+                            timeout,
+                            since: convo.stats.last_contact_time,
                             status: PeerStatus::Authenticated,
                         },
                         source: DropSource::PeerNetworkDisconnectUnresponsive,
@@ -2803,8 +2814,8 @@ impl PeerNetwork {
                         address: convo.peer_addrbytes.clone(),
                         port: convo.peer_port,
                         reason: DropReason::Unresponsive {
-                            timeout: self.connection_opts.timeout,
-                            last_seen: convo.instantiated,
+                            timeout: self.connection_opts.handshake_timeout,
+                            since: convo.instantiated,
                             status: PeerStatus::Unauthenticated,
                         },
                         source: DropSource::PeerNetworkDisconnectUnresponsive,
@@ -5783,6 +5794,27 @@ mod test {
             in_degree: 1,
             out_degree: 1,
         }
+    }
+
+    #[test]
+    fn test_unresponsive_drop_reason_display() {
+        let reason = |status| DropReason::Unresponsive {
+            timeout: 30,
+            since: 1000,
+            status,
+        };
+        assert_eq!(
+            reason(PeerStatus::Connecting).to_string(),
+            "Connecting Peer did not connect within 30 seconds: connecting since 1000"
+        );
+        assert_eq!(
+            reason(PeerStatus::Unauthenticated).to_string(),
+            "Unauthenticated Peer did not complete the handshake within 30 seconds: connected since 1000"
+        );
+        assert_eq!(
+            reason(PeerStatus::Authenticated).to_string(),
+            "Authenticated Peer was unresponsive for longer than 30 seconds: last seen at 1000"
+        );
     }
 
     fn make_test_p2p_network(initial_neighbors: &[Neighbor]) -> PeerNetwork {

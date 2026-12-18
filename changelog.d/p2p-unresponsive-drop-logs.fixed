@@ -1,0 +1,1 @@
+Logs for peers dropped as unresponsive now report the timeout that actually expired, and when it started counting, instead of always the generic connection timeout.
