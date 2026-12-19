@@ -17,10 +17,11 @@
 use stacks_common::types::StacksEpochId;
 
 use crate::vm::analysis::type_checker::v2_05::{
-    StaticCheckError, StaticCheckErrorKind, TypeChecker, TypingContext, check_arguments_at_least,
+    StaticCheckError, StaticCheckErrorKind, TypeChecker, TypingContext, analysis_typecheck_cost,
+    check_arguments_at_least,
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
-use crate::vm::costs::{analysis_typecheck_cost, runtime_cost};
+use crate::vm::costs::runtime_cost;
 use crate::vm::representations::SymbolicExpression;
 use crate::vm::types::TypeSignature;
 

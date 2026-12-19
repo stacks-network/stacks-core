@@ -103,7 +103,7 @@ pub fn compute_typecheck_cost<T: CostTracker>(
 }
 
 /// Charges for checking `t1` against `t2`, with types sized for `epoch`.
-pub fn analysis_typecheck_cost_for_epoch<T: CostTracker>(
+pub fn analysis_typecheck_cost<T: CostTracker>(
     track: &mut T,
     epoch: StacksEpochId,
     t1: &TypeSignature,
@@ -111,16 +111,6 @@ pub fn analysis_typecheck_cost_for_epoch<T: CostTracker>(
 ) -> Result<(), CostErrors> {
     let cost = compute_typecheck_cost(track, epoch, t1, t2)?;
     track.add_cost(cost)
-}
-
-/// [`analysis_typecheck_cost_for_epoch`] with legacy type sizes, for the 2.05
-/// type checker.
-pub fn analysis_typecheck_cost<T: CostTracker>(
-    track: &mut T,
-    t1: &TypeSignature,
-    t2: &TypeSignature,
-) -> Result<(), CostErrors> {
-    analysis_typecheck_cost_for_epoch(track, StacksEpochId::Epoch2_05, t1, t2)
 }
 
 pub trait MemoryConsumer {

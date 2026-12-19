@@ -34,8 +34,7 @@ pub use crate::vm::analysis::errors::{
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{
-    CostErrors, CostOverflowingMath, CostTracker, ExecutionCost, LimitedCostTracker,
-    analysis_typecheck_cost, runtime_cost,
+    CostErrors, CostOverflowingMath, CostTracker, ExecutionCost, LimitedCostTracker, runtime_cost,
 };
 use crate::vm::functions::NativeFunctions;
 use crate::vm::functions::define::DefineFunctionsParsed;
@@ -309,6 +308,32 @@ impl FunctionType {
     }
 }
 
+/// [`crate::vm::costs::analysis_typecheck_cost`] with legacy type sizes: this
+/// checker's costs are frozen.
+fn analysis_typecheck_cost<T: CostTracker>(
+    track: &mut T,
+    t1: &TypeSignature,
+    t2: &TypeSignature,
+) -> Result<(), CostErrors> {
+    crate::vm::costs::analysis_typecheck_cost(track, StacksEpochId::Epoch2_05, t1, t2)
+}
+
+impl FixedFunction {
+    /// [`Self::charged_total_type_size`] with legacy type sizes: this checker's
+    /// costs are frozen.
+    fn total_type_size(&self) -> Result<u64, StaticCheckErrorKind> {
+        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
+    }
+}
+
+impl FunctionSignature {
+    /// [`Self::charged_total_type_size`] with legacy type sizes: this checker's
+    /// costs are frozen.
+    fn total_type_size(&self) -> Result<u64, StaticCheckErrorKind> {
+        self.charged_total_type_size(&StacksEpochId::Epoch2_05)
+    }
+}
+
 fn trait_type_size(
     trait_sig: &BTreeMap<ClarityName, FunctionSignature>,
 ) -> Result<u64, StaticCheckError> {
@@ -432,8 +457,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
 
         runtime_cost(ClarityCostFunction::AnalysisStorage, self, size)?;
 
-        let mut local_context =
-            TypingContext::new(StacksEpochId::Epoch2_05, ClarityVersion::Clarity1);
+        let mut local_context = TypingContext::new();
 
         for exp in contract_analysis.expressions.iter() {
             let mut result_res = self.try_type_check_define(exp, &mut local_context);
@@ -569,7 +593,7 @@ impl<'a, 'b> TypeChecker<'a, 'b> {
         context: &TypingContext,
     ) -> Result<TypeSignature, StaticCheckError> {
         let typed_args = self.type_check_all(args, context)?;
-        func_type.check_args(self, &typed_args, context.epoch, context.clarity_version)
+        func_type.check_args_2_05(self, &typed_args)
     }
 
     fn get_function_type(&self, function_name: &str) -> Option<FunctionType> {

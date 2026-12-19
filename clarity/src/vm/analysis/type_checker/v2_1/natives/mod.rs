@@ -26,8 +26,7 @@ use crate::vm::analysis::errors::{
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
 use crate::vm::costs::{
-    CostErrors, CostTracker, analysis_typecheck_cost_for_epoch, compute_typecheck_cost,
-    runtime_cost,
+    CostErrors, CostTracker, analysis_typecheck_cost, compute_typecheck_cost, runtime_cost,
 };
 use crate::vm::diagnostic::DiagnosableError;
 use crate::vm::functions::bitcoin::VERIFY_MERKLE_PROOF_MAX_DEPTH;
@@ -396,7 +395,7 @@ fn check_special_set_var(
         &mut checker.cost_track,
         expected_value_type.charged_type_size(&checker.epoch)?,
     )?;
-    analysis_typecheck_cost_for_epoch(
+    analysis_typecheck_cost(
         &mut checker.cost_track,
         checker.epoch,
         &value_type,
@@ -468,7 +467,7 @@ fn check_special_if(
     let expr1 = &arg_types[0];
     let expr2 = &arg_types[1];
 
-    analysis_typecheck_cost_for_epoch(checker, checker.epoch, expr1, expr2)?;
+    analysis_typecheck_cost(checker, checker.epoch, expr1, expr2)?;
 
     TypeSignature::least_supertype_for_analysis(&checker.epoch, expr1, expr2)
         .and_then(|t| t.concretize())
@@ -974,12 +973,9 @@ impl TypedNativeFunction {
         use self::TypedNativeFunction::{Simple, Special};
         match self {
             Special(SpecialNativeFunction(check)) => check(checker, args, context),
-            Simple(SimpleNativeFunction(function_type)) => checker.type_check_function_type(
-                function_type,
-                args,
-                context,
-                context.clarity_version,
-            ),
+            Simple(SimpleNativeFunction(function_type)) => {
+                checker.type_check_function_type(function_type, args, context)
+            }
         }
     }
 
