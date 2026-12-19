@@ -69,7 +69,7 @@ impl AssetIdentifier {
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct TupleTypeSignature {
-    #[serde(serialize_with = "tuple_type_map_serde::serialize")]
+    #[serde(serialize_with = "arc_serde::serialize")]
     type_map: Arc<BTreeMap<ClarityName, TypeSignature>>,
     /// Value size, computed at construction time.
     #[serde(skip)]
@@ -92,21 +92,17 @@ impl<'de> Deserialize<'de> for TupleTypeSignature {
     }
 }
 
-mod tuple_type_map_serde {
-    use std::collections::BTreeMap;
-    use std::ops::Deref;
+/// Serializes an `Arc<T>` as its `T`.
+mod arc_serde {
     use std::sync::Arc;
 
-    use serde::Serializer;
+    use serde::{Serialize, Serializer};
 
-    use super::TypeSignature;
-    use crate::representations::ClarityName;
-
-    pub fn serialize<S: Serializer>(
-        map: &Arc<BTreeMap<ClarityName, TypeSignature>>,
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Arc<T>,
         ser: S,
     ) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(map.deref(), ser)
+        T::serialize(value, ser)
     }
 }
 
@@ -323,7 +319,7 @@ pub enum SequenceSubtype {
 impl SequenceSubtype {
     pub fn unit_type(&self) -> TypeSignature {
         match &self {
-            SequenceSubtype::ListType(list_data) => list_data.clone().destruct().0,
+            SequenceSubtype::ListType(list_data) => list_data.get_list_item_type().clone(),
             SequenceSubtype::BufferType(_) => TypeSignature::BUFFER_MIN,
             SequenceSubtype::StringType(StringSubtype::ASCII(_)) => TypeSignature::STRING_ASCII_MIN,
             SequenceSubtype::StringType(StringSubtype::UTF8(_)) => TypeSignature::STRING_UTF8_MIN,
@@ -366,7 +362,8 @@ use self::TypeSignature::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ListTypeData {
     max_len: u32,
-    entry_type: Box<TypeSignature>,
+    #[serde(serialize_with = "arc_serde::serialize")]
+    entry_type: Arc<TypeSignature>,
     /// Value size, computed at construction time.
     #[serde(skip)]
     size: u32,
@@ -415,14 +412,14 @@ impl ListTypeData {
         let size = Self::compute_inner_size(&entry_type, max_len)?
             .ok_or(ClarityTypeError::ValueTooLarge)?;
         Ok(ListTypeData {
-            entry_type: Box::new(entry_type),
+            entry_type: Arc::new(entry_type),
             max_len,
             size,
         })
     }
 
     pub fn destruct(self) -> (TypeSignature, u32) {
-        (*self.entry_type, self.max_len)
+        (Arc::unwrap_or_clone(self.entry_type), self.max_len)
     }
 
     /// if checks like `as-max-len` pass, they may _reduce_
@@ -723,7 +720,7 @@ impl TypeSignature {
                 );
                 SequenceType(SequenceSubtype::ListType(ListTypeData {
                     max_len: list_type.max_len,
-                    entry_type: Box::new(entry_type),
+                    entry_type: Arc::new(entry_type),
                     size: list_type.size,
                 }))
             }
@@ -1123,9 +1120,9 @@ impl TypeSignature {
                 })),
             ) => {
                 let entry_type = if *len_a == 0 {
-                    *(entry_b.clone())
+                    TypeSignature::clone(entry_b)
                 } else if *len_b == 0 {
-                    *(entry_a.clone())
+                    TypeSignature::clone(entry_a)
                 } else {
                     Self::least_supertype_v2_0(entry_a, entry_b)?
                 };
@@ -1256,9 +1253,9 @@ impl TypeSignature {
                 })),
             ) => {
                 let entry_type = if *len_a == 0 {
-                    *(entry_b.clone())
+                    TypeSignature::clone(entry_b)
                 } else if *len_b == 0 {
-                    *(entry_a.clone())
+                    TypeSignature::clone(entry_a)
                 } else {
                     Self::least_supertype_v2_1_impl(entry_a, entry_b, exact_tuple_fields)?
                 };

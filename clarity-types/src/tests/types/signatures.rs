@@ -1758,6 +1758,80 @@ fn test_type_signature_serde_roundtrip_list_of_tuples() {
     assert_eq!(original.size().unwrap(), deserialized.size().unwrap());
 }
 
+/// Pins the exact serialized string of list types, field order included: stored contract
+/// analyses hold these types.
+#[rstest]
+#[case::list_of_int(
+    TypeSignature::list_of(TypeSignature::IntType, 3).unwrap(),
+    r#"{"SequenceType":{"ListType":{"max_len":3,"entry_type":"IntType"}}}"#
+)]
+#[case::empty_list(
+    TypeSignature::from(TypeSignature::empty_list()),
+    r#"{"SequenceType":{"ListType":{"max_len":0,"entry_type":"NoType"}}}"#
+)]
+#[case::list_of_list_of_optional(
+    TypeSignature::list_of(
+        TypeSignature::list_of(TypeSignature::new_option(TypeSignature::BoolType).unwrap(), 5)
+            .unwrap(),
+        2,
+    )
+    .unwrap(),
+    r#"{"SequenceType":{"ListType":{"max_len":2,"entry_type":{"SequenceType":{"ListType":{"max_len":5,"entry_type":{"OptionalType":"BoolType"}}}}}}}"#
+)]
+#[case::tuple_with_list(
+    tuple_type(vec![("a", TypeSignature::list_of(TypeSignature::UIntType, 1).unwrap())]),
+    r#"{"TupleType":{"type_map":{"a":{"SequenceType":{"ListType":{"max_len":1,"entry_type":"UIntType"}}}}}}"#
+)]
+fn test_type_signature_list_serde_exact_string(
+    #[case] original: TypeSignature,
+    #[case] expected: &str,
+) {
+    assert_eq!(expected, serde_json::to_string(&original).unwrap());
+
+    let deserialized: TypeSignature = serde_json::from_str(expected).unwrap();
+    assert_eq!(original, deserialized);
+    assert_eq!(original.size().unwrap(), deserialized.size().unwrap());
+}
+
+/// A list value serializes its type along with its data.
+#[test]
+fn test_list_value_serde_exact_string() {
+    let list_type = ListTypeData::new_list(TypeSignature::UIntType, 2).unwrap();
+    let original =
+        Value::list_with_type(&StacksEpochId::latest(), vec![Value::UInt(1)], list_type).unwrap();
+    let expected = r#"{"Sequence":{"List":{"data":[{"UInt":1}],"type_signature":{"max_len":2,"entry_type":"UIntType"}}}}"#;
+    assert_eq!(expected, serde_json::to_string(&original).unwrap());
+
+    let deserialized: Value = serde_json::from_str(expected).unwrap();
+    assert_eq!(
+        TypeSignature::type_of(&original).unwrap(),
+        TypeSignature::type_of(&deserialized).unwrap()
+    );
+}
+
+/// Clones of a list type share their entry type, but each remains its own value.
+#[test]
+fn test_list_type_data_clones_are_independent() {
+    let entry_type = TypeSignature::new_option(UIntType).unwrap();
+    let original = ListTypeData::new_list(entry_type.clone(), 5).unwrap();
+
+    let mut shrunk = original.clone();
+    shrunk.reduce_max_len(2).unwrap();
+    assert_eq!(
+        shrunk,
+        ListTypeData::new_list(entry_type.clone(), 2).unwrap()
+    );
+    assert_eq!(
+        original,
+        ListTypeData::new_list(entry_type.clone(), 5).unwrap()
+    );
+
+    // `destruct` returns the entry type whether or not another clone is alive.
+    assert_eq!(original.clone().destruct(), (entry_type.clone(), 5));
+    drop(shrunk);
+    assert_eq!(original.destruct(), (entry_type, 5));
+}
+
 #[test]
 fn test_list_type_data_serde_deserialize_too_large_fails() {
     // IntType + max_len exceed max value size limit.
