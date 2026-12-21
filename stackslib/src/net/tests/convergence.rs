@@ -122,18 +122,21 @@ fn setup_memory_peer_config(
     conf
 }
 
+/// Configs for `peer_count` peers built by `setup_memory_peer_config()`, all on one new in-memory
+/// network.
+fn memory_peer_configs(peer_count: usize, neighbor_count: usize) -> Vec<TestPeerConfig> {
+    let net = MemoryNetwork::new();
+    (0..peer_count)
+        .map(|i| setup_memory_peer_config(i, &net, neighbor_count, peer_count))
+        .collect()
+}
+
 /// Same as `test_walk_line_15_plain`, but over an in-memory network.  It needs no fixed ports and
 /// no `ulimit` change, so it runs by default.
 #[test]
 fn test_walk_line_15_plain_in_memory() {
     with_timeout(600, || {
-        let net = MemoryNetwork::new();
-        let peer_count: usize = 15;
-        let neighbor_count: usize = 3;
-        let mut peer_configs: Vec<_> = (0..peer_count)
-            .map(|i| setup_memory_peer_config(i, &net, neighbor_count, peer_count))
-            .collect();
-
+        let mut peer_configs = memory_peer_configs(15, 3);
         test_walk_line(&mut peer_configs);
     })
 }
@@ -142,13 +145,7 @@ fn test_walk_line_15_plain_in_memory() {
 #[test]
 fn test_walk_ring_15_plain_in_memory() {
     with_timeout(600, || {
-        let net = MemoryNetwork::new();
-        let peer_count: usize = 15;
-        let neighbor_count: usize = 3;
-        let mut peer_configs: Vec<_> = (0..peer_count)
-            .map(|i| setup_memory_peer_config(i, &net, neighbor_count, peer_count))
-            .collect();
-
+        let mut peer_configs = memory_peer_configs(15, 3);
         test_walk_ring(&mut peer_configs);
     })
 }
@@ -158,13 +155,7 @@ fn test_walk_ring_15_plain_in_memory() {
 #[ignore]
 fn test_walk_ring_50_plain_in_memory() {
     with_timeout(1800, || {
-        let net = MemoryNetwork::new();
-        let peer_count: usize = 50;
-        let neighbor_count: usize = 3;
-        let mut peer_configs: Vec<_> = (0..peer_count)
-            .map(|i| setup_memory_peer_config(i, &net, neighbor_count, peer_count))
-            .collect();
-
+        let mut peer_configs = memory_peer_configs(50, 3);
         test_walk_ring(&mut peer_configs);
     })
 }
