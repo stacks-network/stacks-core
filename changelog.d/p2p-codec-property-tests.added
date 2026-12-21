@@ -1,0 +1,1 @@
+Added property tests for the p2p message codec: generated messages must survive an encode/decode round trip, and arbitrary or corrupted bytes must never make decoding panic.
