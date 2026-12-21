@@ -22,6 +22,7 @@ use stacks_common::util::hash::hex_bytes;
 
 use crate::burnchains::bitcoin::address::BitcoinAddress;
 use crate::burnchains::bitcoin::BitcoinNetworkType;
+use crate::burnchains::db::BurnchainDB;
 use crate::burnchains::{Burnchain, BurnchainSigner, Error as BurnchainError, Txid};
 use crate::chainstate::burn::db::sortdb::{SortitionDB, SortitionHandle};
 use crate::chainstate::burn::distribution::BurnSamplePoint;
@@ -62,6 +63,7 @@ impl MinerStats {
     /// Find the burn distribution for a single sortition's block-commits and missed-commits
     fn get_burn_distribution<SH: SortitionHandle>(
         sort_handle: &mut SH,
+        burnchain_db: &BurnchainDB,
         burnchain: &Burnchain,
         burn_block_height: u64,
         block_commits: Vec<LeaderBlockCommitOp>,
@@ -86,6 +88,9 @@ impl MinerStats {
                 }
             }
 
+            // The block that follows the one the loop is looking at. The loop starts at the
+            // parent, which is followed by the block at `burn_block_height`.
+            let mut child_burn_header_hash = None;
             for blocks_back in 0..(MINING_COMMITMENT_WINDOW - 1) {
                 if burn_block_height.saturating_sub(1) < (blocks_back as u64) {
                     debug!("Mining commitment window shortened because block height is less than window size";
@@ -94,23 +99,35 @@ impl MinerStats {
                     break;
                 }
                 let block_height = (burn_block_height.saturating_sub(1)) - (blocks_back as u64);
-                let sortition_id = match sort_handle.get_block_snapshot_by_height(block_height)? {
-                    Some(sn) => sn.sortition_id,
-                    None => break,
-                };
+                let (sortition_id, burn_header_hash) =
+                    match sort_handle.get_block_snapshot_by_height(block_height)? {
+                        Some(sn) => (sn.sortition_id, sn.burn_header_hash),
+                        None => break,
+                    };
                 windowed_block_commits.push(SortitionDB::get_block_commits_by_block(
                     sort_handle.sqlite(),
                     &sortition_id,
                 )?);
-                let mut missed_commits_at_height = SortitionDB::get_missed_commits_by_intended(
-                    sort_handle.sqlite(),
-                    &sortition_id,
-                )?;
+
+                // A missed commit only counts if it was mined in the block that follows its
+                // intended block on this fork. For the parent, that is the block at
+                // `burn_block_height`, whose missed commits are in the `missed_commits` argument
+                // and are appended below.
+                let mut missed_commits_at_height = match &child_burn_header_hash {
+                    Some(mined_in) => SortitionDB::get_missed_commits_by_intended(
+                        sort_handle.sqlite(),
+                        burnchain_db,
+                        &sortition_id,
+                        mined_in,
+                    )?,
+                    None => vec![],
+                };
                 if let Some(missed_commit_in_block) = missed_commits_map.remove(&sortition_id) {
                     missed_commits_at_height.extend(missed_commit_in_block.into_iter().cloned());
                 }
 
                 windowed_missed_commits.push(missed_commits_at_height);
+                child_burn_header_hash = Some(burn_header_hash);
             }
         } else {
             // PoX reward-phase is not active
@@ -414,6 +431,7 @@ impl MinerStats {
         &self,
         burnchain: &Burnchain,
         sortdb: &SortitionDB,
+        burnchain_db: &BurnchainDB,
         active_miners_and_commits: &[(String, LeaderBlockCommitOp)],
         unconfirmed_block_commits: Vec<LeaderBlockCommitOp>,
         expected_pox_addrs: &[PoxAddress],
@@ -499,6 +517,7 @@ impl MinerStats {
         let mut handle = sortdb.index_handle(&tip.sortition_id);
         Self::get_burn_distribution(
             &mut handle,
+            burnchain_db,
             burnchain,
             tip.block_height + 1,
             unconfirmed_block_commits,
