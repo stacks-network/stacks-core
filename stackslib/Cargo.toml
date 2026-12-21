@@ -23,10 +23,10 @@ serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }
 secp256k1 = { workspace = true, features = ["default"] }
-hmac = "0.12"
+hmac = "0.12.1"
 ripemd = { workspace = true, features = ["default"] }
 regex = { workspace = true, features = ["default"] }
-mio = "0.6"
+mio = "0.6.23"
 url = { workspace = true }
 percent-encoding = "2.1.0"
 prometheus = { workspace = true, optional = true }

@@ -1472,6 +1472,20 @@ pub fn get_sortition_info_ch(conf: &Config, ch: &ConsensusHash) -> SortitionInfo
     resp.pop().unwrap()
 }
 
+/// Get the sortition at `burn_height` on the node's canonical burnchain fork.
+/// Returns `None` if the node cannot be reached or does not have a sortition at that height.
+pub fn get_sortition_info_at_burn_height(conf: &Config, burn_height: u64) -> Option<SortitionInfo> {
+    let client = reqwest::blocking::Client::new();
+    let http_origin = format!("http://{}", &conf.node.rpc_bind);
+    let path = format!("{http_origin}/v3/sortitions/burn_height/{burn_height}");
+    let resp = client.get(&path).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut sortitions: Vec<SortitionInfo> = resp.json().unwrap();
+    sortitions.pop()
+}
+
 pub fn get_neighbors(conf: &Config) -> Option<serde_json::Value> {
     let client = reqwest::blocking::Client::new();
     let http_origin = format!("http://{}", &conf.node.rpc_bind);

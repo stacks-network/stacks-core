@@ -19,7 +19,7 @@ name = "stacks-signer"
 path = "src/main.rs"
 
 [dependencies]
-backon = { version = "1.6", default-features = false, features = ["std", "std-blocking-sleep"] }
+backon = { version = "1.6.0", default-features = false, features = ["std", "std-blocking-sleep"] }
 clarity = { path = "../clarity" }
 clap = { workspace = true, features = ["env"] }
 hashbrown = { workspace = true }

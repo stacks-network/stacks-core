@@ -119,6 +119,7 @@ use crate::{nakamoto_node, BitcoinRegtestController, Config, Keychain};
 
 pub mod block_pushed_upload_failure;
 pub mod capitulate_parent_tenure_view;
+pub mod cross_tenure_pre_commit_split;
 pub mod epoch_4_0_multi_miner_distribution;
 pub mod epoch_4_0_reorg;
 pub mod epoch_4_0_waterfall;
@@ -129,6 +130,7 @@ pub mod pre_commit_exclusivity_liveness;
 pub mod problematic_txs;
 pub mod proposal_replication_void;
 pub mod reorg;
+pub mod reproposal_after_tenure_change;
 pub mod sibling_commitment_exclusivity;
 pub mod signers_consider_consensus_blocks;
 pub mod signers_consider_late_proposals;

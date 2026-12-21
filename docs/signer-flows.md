@@ -95,7 +95,12 @@ state-machine update (or, if none is pending, check the current miner for
 inactivity; both only once this signer's reward cycle has started), and consider
 capitulating the miner view. If the local state machine changed, a
 `StateMachineUpdate` is broadcast over StackerDB both before and after the event
-is handled.
+is handled. A new signer instance (at start, or after section 9 reconfigures its
+cycle) also broadcasts its starting state once, on its first pass with an
+initialized state machine, unless its StackerDB slot already held that same
+update when the instance was created (`must_announce_initial_state`). Otherwise,
+until its state next changes, its peers would count it for the view its
+predecessor last published, or not at all if it now has another slot.
 
 ```mermaid
 flowchart LR
@@ -150,8 +155,9 @@ reload and recovers at the next burn block, when its peers send new updates.
 > Anchors: `process_event`, `handle_event_match`,
 > `reload_state_machine_updates_at_cycle_start`, `load_state_machine_updates`,
 > `check_submitted_block_proposal`, `check_pending_block_validations`,
-> `handle_post_block`, `mock_sign` (signer.rs); `handle_pending_update`,
-> `check_miner_inactivity`, `capitulate_viewpoint` (signer_state.rs)
+> `handle_post_block`, `mock_sign`, `must_announce_initial_state` (signer.rs);
+> `handle_pending_update`, `check_miner_inactivity`, `capitulate_viewpoint`
+> (signer_state.rs)
 
 ## 2. Block lifecycle (`BlockState`)
 
@@ -292,7 +298,7 @@ flowchart TB
     OK -- "Reject" --> HVR["handle_block_validate_reject:<br/>record reject_reason,<br/>mark_locally_rejected,<br/>broadcast rejection"]:::bad
     HVO --> RECHECK{"still consistent with our DB?<br/>check_block_against_signer_db_state<br/>→ section 7"}
     RECHECK -- no --> REJ["record reject_reason,<br/>mark_locally_rejected,<br/>handle_block_rejection,<br/>broadcast rejection"]:::bad
-    RECHECK -- yes --> BAR{"already committed to a sibling at this<br/>height in this tenure, and not released?<br/>sibling_commitment_bars_pre_commit → section 5"}
+    RECHECK -- yes --> BAR{"already committed to a sibling at this<br/>height, in any tenure, and not released?<br/>sibling_commitment_bars_pre_commit → section 5"}
     BAR -- yes --> HOLD["record valid = true only (a verdict,<br/>not a commitment); answer with transient<br/>NoSignerConsensus: reject_until_sibling_hold_lapses"]:::hold
     BAR -- no --> PC["mark_pre_committed<br/>(stamps valid and approved_time)"]
     PC --> SEND["send_block_pre_commit<br/>(broadcast over StackerDB)"]
@@ -327,7 +333,7 @@ flowchart TB
     TH -- no --> N3(["wait for more pre-commits"])
     TH -- yes --> RECHECK{"chainstate checks still pass?<br/>check_block_against_signer_db_state<br/>→ section 7"}
     RECHECK -- no --> REJ["mark_locally_rejected,<br/>handle_block_rejection,<br/>broadcast rejection"]:::bad
-    RECHECK -- yes --> SAME{"our own signature, or an unexpired<br/>pre-commit, on a sibling in the SAME tenure?<br/>signed_self conflict / sibling_commitment_bars_pre_commit"}
+    RECHECK -- yes --> SAME{"our own signature on a sibling in the SAME tenure,<br/>or a live commitment to a sibling in ANY tenure?<br/>signed_self conflict / sibling_commitment_bars_pre_commit"}
     SAME -- "yes, and conflict_still_blocks<br/>cannot prove it dead" --> HOLDS["refuse to sign<br/>(a signed sibling: until a burnchain fork kills it;<br/>a pre-committed one: until the window lapses<br/>or the set abandons it)"]:::hold
     SAME -- "no, or it is dead" --> CONF["signed conflicts at height ≥ h,<br/>in ANY tenure<br/>get_signed_conflicts"]
     CONF --> FRESH{"for each conflict:<br/>still fresh?<br/>last_endorsed > cutoff"}
@@ -502,16 +508,25 @@ signature columns rather than on state.
 A pre-commit promises a signature once the block reaches the threshold, which
 makes the pre-commit threshold a prediction of the signature threshold. Two
 siblings both crossing it is what lets the set split its signatures and stall,
-so a pre-commit is exclusive: while we are committed to one block at a height
-in a tenure, we do not pre-commit to another. A sibling we _signed_ bars this
-permanently (the rule above); one we only pre-committed to bars it for
+so a pre-commit is exclusive: while we are committed to one block at a height,
+we do not pre-commit to another at that height, in the same tenure or in
+another. One we only pre-committed to bars it for
 `pre_commit_exclusivity_timeout_secs` (default 30s), which bounds sibling
-pre-commit weight to at most the total weight for the window.
+pre-commit weight to at most the total weight for the window. One we _signed_
+bars it permanently in the same tenure (the rule above). In another tenure, a
+signed block bars it only while the signing-time guard would refuse: while the
+signature is fresh (`tenure_last_block_proposal_timeout_secs`), and unless a
+reorg we sanctioned covers this block.
 `sibling_commitment_bars_pre_commit` enforces it in three places: at
 validate-ok (section 4), on every cached re-proposal, and at signing time in
 `handle_block_pre_commit` -- the last so that the rest of the set converging on
 the sibling cannot release us while our own commitment is still inside its
 window.
+
+The cross-tenure case is the tenure change: the previous miner's extend and the
+new miner's tenure-start block can sit at the same height. Without the bar, a
+signer could pre-commit both, both could cross the threshold, and the
+signatures could split between them so that neither is signed.
 
 The hold answers rather than staying silent. A miner that hears nothing waits
 out its full rejection timeout (180s by default) before re-sending, so the
@@ -534,8 +549,10 @@ sees it.
 given up on the sibling: `sibling_was_abandoned` tallies the weight behind
 rejections of it whose reason is _final_, and if that passes the rejection
 threshold the sibling can never be signed, so there is nothing left for the
-commitment to protect. Finality is decided by `reject_prefix_is_final` from
-the stored reason prefix, and it has to be conservative in two ways. First,
+commitment to protect. The tally uses our signer set's weights, so it applies
+only to a sibling from our own reward cycle. A sibling from another reward
+cycle keeps its hold until the window expires. Finality is decided by
+`reject_prefix_is_final` from the stored reason prefix, and it has to be conservative in two ways. First,
 the hold's own `NoSignerConsensus` must not count, or in exactly the split the
 window exists for, the barred signers' hold messages would release the bar
 that produced them. Second, a rejection raised at proposal intake
@@ -922,7 +939,7 @@ the point.**
   whichever tip it was resolved for. `None` there means "never resolved
   anything" — a signer that just started — which is the only case where holding
   the prior cycle open is the right default. Without that tolerance every burn
-  block would rebuild the long-retired prior cycle's signer (three node RPCs and
+  block would rebuild the long-retired prior cycle's signer (four node RPCs and
   a fresh `Signer`) only for the resolved answer to retire it again in the same
   pass.
 
@@ -936,6 +953,18 @@ machine updates from StackerDB once). Until the tip reaches its cycle it drops
 signer messages (section 1), so it reloads those updates on its first pass
 inside its own cycle.
 
+A cycle's reward set and signer slots are calculated by the first Stacks block
+of its prepare phase in a given fork, so they belong to a fork, not only to a
+cycle number. On every burn block, for the current cycle and, during its prepare
+phase, the next one, the runloop asks the node which block calculated that
+reward set (`/v3/stacker_set_calculation_block/:cycle`) and compares it with the
+block its configuration came from (`is_reward_set_superseded`). If the node
+names another block, or names one for the first time, the cycle is configured
+again: an equal `SignerConfig` keeps the signer and its in-memory state and only
+records the new block; any other difference replaces it. A node that cannot name
+the block (one that predates the endpoint, or a cycle not calculated yet), or
+that fails to answer, never causes a reconfiguration.
+
 Both halves of the boundary behavior are pinned by integration tests:
 `tenure_extend_across_reward_cycle_boundary` and
 `no_tenure_extend_across_cycle_boundary_when_new_cycle_has_a_sortition`
@@ -944,10 +973,12 @@ Both halves of the boundary behavior are pinned by integration tests:
 > Anchors: `RunLoop::refresh_runloop`, `resolve_latest_sortition`,
 > `query_latest_sortition`, `refresh_signer_retention`,
 > `refresh_active_reward_cycle_signers`,
-> `refresh_signer_config_if_not_superseded`, `cleanup_stale_signers`,
+> `refresh_signer_config_if_not_superseded`, `needs_signer_config_refresh`,
+> `is_reward_set_superseded`, `cleanup_stale_signers`,
 > `oldest_active_reward_cycle`, `SignerBurnView`, `ResolvedSortition`,
 > `set_tip`, `set_latest_sortition`, `resolved_for_current_tip`,
 > `latest_sortition_reward_cycle`,
 > `retention_sortition_reward_cycle` (runloop.rs); `is_reward_cycle_retired`
 > (v0/signer.rs); `RejectReason::RewardCycleRetired` (libsigner/src/v0/messages.rs);
-> `get_sortition_by_consensus_hash`, `get_peer_info` (client/stacks_client.rs)
+> `get_sortition_by_consensus_hash`, `get_peer_info`,
+> `get_reward_set_calculation_block` (client/stacks_client.rs)

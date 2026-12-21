@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
 use blockstack_lib::chainstate::stacks::{TenureChangeCause, TransactionPayload, MAX_EPOCH_SIZE};
@@ -40,7 +40,7 @@ use stacks_common::util::hash::Sha512Trunc256Sum;
 use stacks_common::util::secp256k1::MessageSignature;
 #[cfg(test)]
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
-use stacks_common::{debug, define_u8_enum, error};
+use stacks_common::{debug, define_u8_enum, error, info};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// A vote across the signer set for a block
@@ -214,6 +214,12 @@ pub struct BlockInfo {
     pub valid: Option<bool>,
     /// Time at which the proposal was received by this signer (epoch time in seconds)
     pub proposed_time: u64,
+    /// Time at which this signer first took the block in, when that is earlier than
+    /// `proposed_time` (epoch time in seconds): a later proposal of the same block has since
+    /// replaced `proposed_time`, or the proposal waited before it was recorded. `None` when
+    /// `proposed_time` is that time. Read through [`BlockInfo::first_received_time`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_proposed_time: Option<u64>,
     /// Time at which the proposal was pre-commited to by this signer (epoch time in seconds)
     pub approved_time: Option<u64>,
     /// Time at which the proposal was signed by this signer (epoch time in seconds)
@@ -239,6 +245,7 @@ impl From<BlockProposal> for BlockInfo {
             vote: None,
             valid: None,
             proposed_time: get_epoch_time_secs(),
+            first_proposed_time: None,
             approved_time: None,
             signed_self: None,
             signed_group: None,
@@ -274,6 +281,14 @@ impl BlockInfo {
         self.valid = Some(true);
         self.approved_time.get_or_insert(get_epoch_time_secs());
         self.move_to(BlockState::PreCommitted)
+    }
+
+    /// When this signer first took the block in for validation, however often it has been
+    /// proposed since: the arrival of the first proposal of it that was not refused at
+    /// intake, including any time that proposal then waited for the global signer state.
+    /// A proposal refused at intake is not stored, so it does not count.
+    pub fn first_received_time(&self) -> u64 {
+        self.first_proposed_time.unwrap_or(self.proposed_time)
     }
 
     /// Mark this block as valid and the appropriate timestamps if they aren't already set, and attempt to mark it as locally accepted.
@@ -419,6 +434,18 @@ impl BlockInfo {
 /// a missing local record.
 pub const MAX_FORK_DEPTH: u64 = 100;
 
+/// The most burn block timestamps (`burn_block_updates_received_times` rows) the signer db keeps
+/// for one signer; the oldest beyond that are removed when a new one is stored. A signer adds one
+/// per burn block it reports, the hash it reports is not checked against anything, and only the
+/// timestamps of the current and the last sortition are ever read. Pruning keeps the timestamps
+/// of at most twice [`MAX_FORK_DEPTH`] recorded burn blocks, so this is far above what a signer
+/// following the chain has within that horizon.
+///
+/// The limit is enforced when a timestamp is stored, by the signer db itself, so it holds whether
+/// or not `db_pruning` is enabled. The history a db accumulated before the limit existed is
+/// trimmed to it once, by the migration to schema version 24.
+pub const MAX_BURN_BLOCK_UPDATES_PER_SIGNER: u64 = 4 * MAX_FORK_DEPTH;
+
 /// The parameters of one pruning pass (see [`SignerDb::prune`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PruneParams {
@@ -472,6 +499,64 @@ impl PruneStats {
     }
 }
 
+/// The states of a block whose header height is known to be right: the node has validated the
+/// block ([`BlockState::LocallyAccepted`], [`BlockState::PreCommitted`]) or the signer set has
+/// accepted it ([`BlockState::GloballyAccepted`]). The height of a block in any other state is
+/// treated as unchecked. That includes a block the node found valid but this signer did not
+/// commit to (a sibling of a block it is already committed to), which stays
+/// [`BlockState::Unprocessed`].
+const HEIGHT_VALIDATED_STATES: [BlockState; 3] = [
+    BlockState::LocallyAccepted,
+    BlockState::PreCommitted,
+    BlockState::GloballyAccepted,
+];
+
+/// Every other state: the complement of [`HEIGHT_VALIDATED_STATES`]. Listed so that a query for
+/// these blocks can name the states it wants: SQLite searches an index on `state` for
+/// `state IN (...)`, but not for `state NOT IN (...)`.
+const HEIGHT_UNCHECKED_STATES: [BlockState; 3] = [
+    BlockState::Unprocessed,
+    BlockState::LocallyRejected,
+    BlockState::GloballyRejected,
+];
+
+/// The tables that hold rows per block, keyed by `signer_signature_hash`, besides `blocks`
+/// itself. Their rows are removed together with the block.
+const PER_BLOCK_TABLES: [&str; 4] = [
+    "block_signatures",
+    "block_pre_commits",
+    "block_rejection_signer_addrs",
+    "block_validations_pending",
+];
+
+/// Remove a block together with its rows in [`PER_BLOCK_TABLES`]. Returns the number of rows
+/// removed from `blocks` (0 or 1) and from the per-block tables.
+fn delete_block(conn: &Connection, hash: &str) -> Result<(u64, u64), DBError> {
+    let count = |removed: usize| u64::try_from(removed).unwrap_or(u64::MAX);
+    let mut per_block_rows = 0u64;
+    for table in PER_BLOCK_TABLES {
+        let removed = conn.execute(
+            &format!("DELETE FROM {table} WHERE signer_signature_hash = ?1"),
+            params![hash],
+        )?;
+        per_block_rows = per_block_rows.saturating_add(count(removed));
+    }
+    let removed = conn.execute(
+        "DELETE FROM blocks WHERE signer_signature_hash = ?1",
+        params![hash],
+    )?;
+    Ok((count(removed), per_block_rows))
+}
+
+/// `states` as the body of a SQL `IN (...)` list
+fn states_sql(states: &[BlockState]) -> String {
+    states
+        .iter()
+        .map(|state| format!("'{state}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// One pruning pass over the signer db (run by [`SignerDb::prune`]), in a single `IMMEDIATE`
 /// transaction: [`PruneTx::begin`] places the fork horizon, [`PruneTx::execute`] removes what
 /// lies behind it and [`PruneTx::commit`] keeps the result. Dropping it before the commit rolls
@@ -490,17 +575,23 @@ impl PruneStats {
 /// be found within a further [`PruneParams::fork_depth`] burn blocks (e.g. a fresh database or a
 /// signer that was offline), the pass removes nothing.
 ///
-/// A block is removed only if all of these rules hold:
-/// 1. it is below the lowest accepted height of the tenure in charge at the horizon (the cutoff),
-/// 2. no block of its tenure is at or above the cutoff: a tenure becomes removable only as a
+/// The height of a stored block is read from its header. It is only known to be right once
+/// the node has validated the block or the signer set has accepted it (see
+/// [`HEIGHT_VALIDATED_STATES`]): a proposal is stored before the node checks it and stays
+/// stored when it is rejected, so the height of any other block is unchecked and is never
+/// used to keep anything.
+///
+/// A block is removed only if both of these rules hold:
+/// 1. no block of its tenure with a validated height is at or above the lowest accepted height
+///    of the tenure in charge at the horizon (the cutoff): a tenure becomes removable only as a
 ///    whole, though its blocks may take several passes, oldest first, and an older tenure still
 ///    producing blocks (e.g. extended after a failover) is kept,
-/// 3. its tenure is known to be elected before the tenure in charge (its burn block is recorded
+/// 2. its tenure is known to be elected before the tenure in charge (its burn block is recorded
 ///    below the burn block of the tenure in charge), or its election is unknown (no burn block
 ///    recorded, e.g. a database started mid-tenure) and its last activity is before the orphan
 ///    cutoff.
 ///
-/// Rule 3 is what keeps recent tenures; the Stacks heights alone cannot. The tenure in charge is
+/// Rule 2 is what keeps recent tenures; the Stacks heights alone cannot. The tenure in charge is
 /// not known to be canonical: after a Bitcoin reorg, a tenure of the orphaned branch keeps its
 /// accepted blocks and may be the one found at the horizon, with a cutoff above the heights of
 /// the replacement branch, up to its tip.
@@ -530,6 +621,16 @@ struct PruneTx<'a> {
     /// What the pass has removed so far
     stats: PruneStats,
 }
+
+/// Remove at most `?2` timestamps received before `?1` whose burn block this signer never
+/// recorded, oldest first
+const PRUNE_ORPHANED_BURN_BLOCK_UPDATES: &str =
+    "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
+        SELECT u.rowid FROM burn_block_updates_received_times u
+        WHERE u.received_time < ?1
+          AND NOT EXISTS (SELECT 1 FROM burn_blocks bb
+                          WHERE bb.consensus_hash = u.burn_block_consensus_hash)
+        ORDER BY u.received_time LIMIT ?2)";
 
 impl<'a> PruneTx<'a> {
     /// Open the transaction and place the fork horizon `params.fork_depth` burn blocks below the
@@ -627,7 +728,7 @@ impl<'a> PruneTx<'a> {
     }
 
     /// Remove at most one batch of blocks, each together with its per-block rows. See [`PruneTx`]
-    /// for the three conditions a block must meet. Blocks of tenures with a known election go
+    /// for the two rules a block must meet. Blocks of tenures with a known election go
     /// first; tenures with an unknown election take what is left of the batch. Either way, a
     /// tenure loses its oldest blocks first.
     fn prune_blocks(&mut self) -> Result<(), DBError> {
@@ -643,23 +744,9 @@ impl<'a> PruneTx<'a> {
             }
         }
         for hash in &hashes {
-            for table in [
-                "block_signatures",
-                "block_pre_commits",
-                "block_rejection_signer_addrs",
-                "block_validations_pending",
-            ] {
-                let removed = self.tx.execute(
-                    &format!("DELETE FROM {table} WHERE signer_signature_hash = ?1"),
-                    params![hash],
-                )?;
-                self.stats.block_rows = self.stats.block_rows.saturating_add(Self::count(removed));
-            }
-            let removed = self.tx.execute(
-                "DELETE FROM blocks WHERE signer_signature_hash = ?1",
-                params![hash],
-            )?;
-            self.stats.blocks = self.stats.blocks.saturating_add(Self::count(removed));
+            let (blocks, per_block_rows) = delete_block(&self.tx, hash)?;
+            self.stats.blocks = self.stats.blocks.saturating_add(blocks);
+            self.stats.block_rows = self.stats.block_rows.saturating_add(per_block_rows);
         }
         Ok(())
     }
@@ -673,20 +760,20 @@ impl<'a> PruneTx<'a> {
     /// keyed by consensus hash, whose records a schema migration dropped). `CROSS JOIN` keeps
     /// `burn_blocks` as the outer loop: left to itself, SQLite walks every block below the cutoff
     /// instead. The whole-tenure check refers to the burn block only, so it runs once per tenure.
-    /// Rule 1 is implied by rule 2, but narrows each tenure's blocks.
     fn known_election_blocks(&self) -> Result<Vec<String>, DBError> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(&format!(
             "SELECT b.signer_signature_hash FROM burn_blocks bb
              CROSS JOIN blocks b
              WHERE b.consensus_hash = bb.consensus_hash
                AND bb.block_height < ?2
-               AND b.stacks_height < ?1
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = bb.consensus_hash
+                                 AND t.state IN ({validated})
                                  AND t.stacks_height >= ?1)
              ORDER BY bb.block_height ASC, b.stacks_height ASC
              LIMIT ?3",
-        )?;
+            validated = states_sql(&HEIGHT_VALIDATED_STATES)
+        ))?;
         let rows = stmt.query_map(
             params![
                 self.cutoff,
@@ -698,11 +785,14 @@ impl<'a> PruneTx<'a> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The tenures with an unknown election that are removable: every block below the cutoff,
-    /// no burn block recorded, and no activity at or after the orphan cutoff.
+    /// The tenures with an unknown election that are removable: no block with a validated height
+    /// at or above the cutoff, no burn block recorded, and no activity at or after the orphan
+    /// cutoff.
     ///
-    /// Each tenure is checked once, not once per block. Candidates come from the blocks below the
-    /// cutoff, which the scan reads from an index alone. Their blocks are fetched separately (see
+    /// Each tenure is checked once, not once per block. The `candidates` filter decides nothing
+    /// (a tenure it leaves out fails the checks anyway): it only spares those checks for a
+    /// tenure whose blocks all have a validated height at or above the cutoff, and the scan
+    /// reads it from an index alone. The blocks of a tenure are fetched separately (see
     /// [`Self::tenure_blocks`]): selecting them in the same statement makes SQLite scan every
     /// block to test its tenure, even when no tenure has expired.
     ///
@@ -717,15 +807,17 @@ impl<'a> PruneTx<'a> {
     /// consensus_hash)` would save little, but would have to be built over the whole table of a
     /// large database when it upgrades, and updated on every block write.
     fn expired_unknown_elections(&self) -> Result<Vec<String>, DBError> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(&format!(
             "WITH candidates AS MATERIALIZED (
-                 SELECT DISTINCT consensus_hash FROM blocks WHERE stacks_height < ?1
+                 SELECT DISTINCT consensus_hash FROM blocks
+                 WHERE stacks_height < ?1 OR state NOT IN ({validated})
              )
              SELECT c.consensus_hash FROM candidates c
              WHERE NOT EXISTS (SELECT 1 FROM burn_blocks bb
                                WHERE bb.consensus_hash = c.consensus_hash)
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = c.consensus_hash
+                                 AND t.state IN ({validated})
                                  AND t.stacks_height >= ?1)
                AND NOT EXISTS (SELECT 1 FROM blocks t
                                WHERE t.consensus_hash = c.consensus_hash
@@ -737,7 +829,8 @@ impl<'a> PruneTx<'a> {
                                WHERE ta.consensus_hash = c.consensus_hash
                                  AND ta.last_activity_time >= ?2)
              LIMIT ?3",
-        )?;
+            validated = states_sql(&HEIGHT_VALIDATED_STATES)
+        ))?;
         let rows = stmt.query_map(
             params![
                 self.cutoff,
@@ -785,16 +878,14 @@ impl<'a> PruneTx<'a> {
         // Timestamps for a burn block this signer never recorded cannot be aged by height. They
         // are kept while a peer's update may simply have arrived before our own burn block, and
         // removed once past the orphan cutoff, too old to belong to the current or last sortition,
-        // the only ones they are read for. This runs only once the height-based aging above has
-        // caught up, so the scan stays over a small table.
+        // the only ones they are read for. This runs once the height-based aging above has caught
+        // up. It walks the `received_time` index from the oldest row and stops at the cutoff or
+        // after `batch_size` orphans, and the rows it steps over (old timestamps of recorded burn
+        // blocks) are bounded by `MAX_BURN_BLOCK_UPDATES_PER_SIGNER`, so its cost does not grow
+        // with the table.
         if removed_count < self.params.batch_size {
             let removed = self.tx.execute(
-                "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
-                    SELECT u.rowid FROM burn_block_updates_received_times u
-                    WHERE u.received_time < ?1
-                      AND NOT EXISTS (SELECT 1 FROM burn_blocks bb
-                                      WHERE bb.consensus_hash = u.burn_block_consensus_hash)
-                    ORDER BY u.received_time LIMIT ?2)",
+                PRUNE_ORPHANED_BURN_BLOCK_UPDATES,
                 params![self.orphan_cutoff, batch_size_sql],
             )?;
             self.stats.other_rows = self.stats.other_rows.saturating_add(Self::count(removed));
@@ -1681,6 +1772,29 @@ static SCHEMA_23: &[&str] = &[
     "INSERT INTO db_config (version) VALUES (23);",
 ];
 
+static SCHEMA_24: &[&str] = &[
+    // Until this version nothing limited or removed burn block timestamps, so a db holds every
+    // one each signer ever reported. Trim each signer to its newest 400 (the value of
+    // `MAX_BURN_BLOCK_UPDATES_PER_SIGNER` as of this version) here, once: otherwise the first
+    // timestamp stored for each signer would remove that signer's whole backlog while the signer
+    // is processing events. Same order as that removal, so both keep the same rows.
+    "DELETE FROM burn_block_updates_received_times WHERE rowid IN (
+        SELECT rowid FROM (
+            SELECT rowid, ROW_NUMBER() OVER (
+                PARTITION BY signer_addr ORDER BY received_time DESC, rowid DESC
+            ) AS newest_rank
+            FROM burn_block_updates_received_times)
+        WHERE newest_rank > 400);",
+    // Pruning removes the oldest timestamps of burn blocks this signer never recorded: it reads
+    // them in `received_time` order instead of scanning and sorting the table.
+    "CREATE INDEX IF NOT EXISTS burn_block_updates_received_times_received_time
+    ON burn_block_updates_received_times (received_time, burn_block_consensus_hash);",
+    // The same for the activity of tenures whose burn block this signer never recorded
+    "CREATE INDEX IF NOT EXISTS tenure_activity_last_activity_time
+    ON tenure_activity (last_activity_time, consensus_hash);",
+    "INSERT INTO db_config (version) VALUES (24);",
+];
+
 struct Migration {
     version: SchemaVersion,
     statements: &'static [&'static str],
@@ -1716,6 +1830,7 @@ enum SchemaVersion {
     V21 = 21,
     V22 = 22,
     V23 = 23,
+    V24 = 24,
 }
 
 impl SchemaVersion {
@@ -1817,11 +1932,15 @@ static MIGRATIONS: &[Migration] = &[
         version: SchemaVersion::V23,
         statements: SCHEMA_23,
     },
+    Migration {
+        version: SchemaVersion::V24,
+        statements: SCHEMA_24,
+    },
 ];
 
 impl SignerDb {
     /// The current schema version used in this build of the signer binary.
-    pub const SCHEMA_VERSION: u32 = SchemaVersion::V23.as_u32();
+    pub const SCHEMA_VERSION: u32 = SchemaVersion::V24.as_u32();
 
     /// Create a new `SignerState` instance.
     /// This will create a new SQLite database at the given path
@@ -1895,6 +2014,19 @@ impl SignerDb {
 
         let mut current_db_version = Self::get_schema_version(&sql_tx)?;
         debug!("Current SignerDB schema version: {}", current_db_version);
+        // An existing db that this release has to migrate. A migration can take a minute or more
+        // on a large db, and it runs before the signer starts, so say so at the default log
+        // level. A new db is created in no time and is not announced.
+        let upgrading = current_db_version > 0 && current_db_version < Self::SCHEMA_VERSION;
+        let upgrade_from = current_db_version;
+        let started = Instant::now();
+        if upgrading {
+            info!(
+                "Upgrading the signer db schema, this can take a while on a large db";
+                "from_version" => upgrade_from,
+                "to_version" => Self::SCHEMA_VERSION,
+            );
+        }
 
         for migration in MIGRATIONS.iter() {
             let version = migration.version.as_u32();
@@ -1911,7 +2043,11 @@ impl SignerDb {
                     current_db_version, version
                 )));
             }
-            debug!("Applying SignerDB migration for schema version {}", version);
+            if upgrading {
+                info!("Applying SignerDB migration for schema version {version}");
+            } else {
+                debug!("Applying SignerDB migration for schema version {version}");
+            }
             for statement in migration.statements.iter() {
                 sql_tx.execute_batch(statement)?;
             }
@@ -1947,6 +2083,14 @@ impl SignerDb {
         }
 
         sql_tx.commit()?;
+        if upgrading {
+            info!(
+                "Upgraded the signer db schema";
+                "from_version" => upgrade_from,
+                "to_version" => Self::SCHEMA_VERSION,
+                "elapsed_secs" => started.elapsed().as_secs(),
+            );
+        }
         self.remove_scalar_functions()?;
         Ok(())
     }
@@ -2275,8 +2419,11 @@ impl SignerDb {
         query_rows(&self.db, query, args)
     }
 
-    /// Our own commitments to siblings of a proposal: blocks at the same height in the same
-    /// tenure that we have either pre-committed to or signed, excluding the proposal itself.
+    /// Our own commitments to siblings of a proposal: blocks at the same height, in ANY tenure,
+    /// that we have either pre-committed to or signed, excluding the proposal itself. Like
+    /// [`SignerDb::get_signed_conflicts`], each row carries its tenure, its most recent
+    /// endorsement and any reorg permit over that tenure, so the caller can tell a sibling in
+    /// the proposal's own tenure from a rival in another.
     ///
     /// Used to decide whether we may pre-commit to the proposal at all. A pre-commit is a
     /// declaration that we will sign the block once it reaches the threshold, so it is only
@@ -2284,7 +2431,6 @@ impl SignerDb {
     /// [`Signer::sibling_commitment_bars_pre_commit`](crate::v0::signer::Signer).
     pub fn get_sibling_commitments(
         &self,
-        consensus_hash: &ConsensusHash,
         height: u64,
         excluded_signer_signature_hash: &Sha512Trunc256Sum,
     ) -> Result<Vec<SiblingCommitment>, DBError> {
@@ -2295,14 +2441,16 @@ impl SignerDb {
         // in the same branch of `mark_locally_accepted` that sets
         // `approved_time`, so the second clause is redundant -- but
         // it is named anyway to make the OR explicit.
-        let query = "SELECT signer_signature_hash, signed_self, approved_time AS committed_at
-            FROM blocks
-            WHERE consensus_hash = ?1
-                AND stacks_height = ?2
-                AND signer_signature_hash != ?3
-                AND (approved_time IS NOT NULL OR signed_self IS NOT NULL)";
+        let query = "SELECT b.signer_signature_hash, b.consensus_hash, b.signed_self,
+                b.reward_cycle, b.approved_time AS committed_at,
+                MAX(COALESCE(b.signed_self, 0), COALESCE(b.signed_group, 0)) AS last_endorsed,
+                st.superseded_by_consensus_hash, st.superseded_by_burn_block_hash
+            FROM blocks b
+            LEFT JOIN superseded_tenures st ON st.consensus_hash = b.consensus_hash
+            WHERE b.stacks_height = ?1
+                AND b.signer_signature_hash != ?2
+                AND (b.approved_time IS NOT NULL OR b.signed_self IS NOT NULL)";
         let args = params![
-            consensus_hash,
             u64_to_sql(height)?,
             excluded_signer_signature_hash.to_string(),
         ];
@@ -2562,6 +2710,61 @@ impl SignerDb {
             ],
         )?;
         Ok(())
+    }
+
+    /// Keep at most `max` uncommitted proposals of `tenure`, removing the oldest ones beyond
+    /// that together with their per-block rows. Returns the number of blocks removed.
+    ///
+    /// A proposal is stored before the node validates it and stays stored when it is rejected,
+    /// and only the latest few of a tenure are ever referred to again. An uncommitted proposal
+    /// is a block that neither this signer nor the signer set has endorsed: its state is one
+    /// of [`HEIGHT_UNCHECKED_STATES`] and it has no approval or signature time. The node
+    /// may have found it valid: a sibling of a block this signer is already committed to is
+    /// validated but not committed to, and counts like the rest. Nothing this signer committed
+    /// to is ever removed here.
+    ///
+    /// What a removed row held is the decision on that proposal, including the node's verdict
+    /// if it had one. If the same block is proposed again it is judged afresh, and validated
+    /// by the node again.
+    ///
+    /// `protected` is left alone and not counted: the proposal the node is validating right
+    /// now, whose response must still find its row.
+    pub fn evict_uncommitted_proposals(
+        &mut self,
+        tenure: &ConsensusHash,
+        max: u64,
+        protected: Option<&Sha512Trunc256Sum>,
+    ) -> Result<u64, DBError> {
+        // No block has an empty hash, so without a protected proposal `!= ?2` excludes nothing
+        let protected = protected.map(|hash| hash.to_string()).unwrap_or_default();
+        let tx = tx_begin_immediate(&mut self.db)?;
+        let hashes: Vec<String> = {
+            // Newest first, skipping the `max` that are kept: `LIMIT -1` is SQLite for no
+            // limit, which `OFFSET` cannot be written without. The states are named, not
+            // excluded, so that only the tenure's uncommitted rows are read from the table.
+            let mut stmt = tx.prepare(&format!(
+                "SELECT signer_signature_hash FROM blocks
+                 WHERE consensus_hash = ?1
+                   AND state IN ({unchecked})
+                   AND signed_self IS NULL AND signed_group IS NULL AND approved_time IS NULL
+                   AND signer_signature_hash != ?2
+                 ORDER BY proposed_time DESC, rowid DESC
+                 LIMIT -1 OFFSET ?3",
+                unchecked = states_sql(&HEIGHT_UNCHECKED_STATES)
+            ))?;
+            let rows = stmt.query_map(
+                params![tenure.to_hex(), protected, u64_to_sql(max)?],
+                |row| row.get(0),
+            )?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut removed = 0u64;
+        for hash in &hashes {
+            let (blocks, _) = delete_block(&tx, hash)?;
+            removed = removed.saturating_add(blocks);
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     /// Determine if there are any unprocessed blocks
@@ -3026,7 +3229,7 @@ impl SignerDb {
 
         // Conditionally insert into burn_block_updates_received_times only if missing for (signer_addr, burn_block_consensus_hash)
         let burn_block_consensus_hash = update.content.burn_block_view().0;
-        self.db.execute(
+        let inserted = self.db.execute(
             "INSERT OR IGNORE INTO burn_block_updates_received_times
             (signer_addr, burn_block_consensus_hash, received_time)
             VALUES (?1, ?2, ?3)",
@@ -3036,6 +3239,24 @@ impl SignerDb {
                 u64_to_sql(received_ts)?,
             ],
         )?;
+        if inserted > 0 {
+            // The burn block is whatever the signer says it is, so limit what one signer can make
+            // us keep: only its newest timestamps. Both lookups use the primary key and touch
+            // this signer's rows only, which this limit keeps few (the migration to schema
+            // version 24 trimmed what was stored before the limit existed).
+            self.db.execute(
+                "DELETE FROM burn_block_updates_received_times
+                 WHERE signer_addr = ?1 AND rowid IN (
+                    SELECT rowid FROM burn_block_updates_received_times
+                    WHERE signer_addr = ?1
+                    ORDER BY received_time DESC, rowid DESC
+                    LIMIT -1 OFFSET ?2)",
+                params![
+                    address.to_string(),
+                    u64_to_sql(MAX_BURN_BLOCK_UPDATES_PER_SIGNER)?,
+                ],
+            )?;
+        }
         Ok(())
     }
 
@@ -3374,12 +3595,17 @@ pub struct SignedConflictInfo {
     pub superseded_by: Option<SupersededBy>,
 }
 
-/// Our own commitment to a block that is a sibling of some proposal: the same height in the
-/// same tenure. Returned by [`SignerDb::get_sibling_commitments`].
+/// Our own commitment to a block that is a sibling of some proposal: the same height, in any
+/// tenure. Returned by [`SignerDb::get_sibling_commitments`].
 #[derive(Debug)]
 pub struct SiblingCommitment {
     /// The signer signature hash of the sibling we committed to
     pub signer_signature_hash: Sha512Trunc256Sum,
+    /// The consensus hash of the sibling's tenure
+    pub consensus_hash: ConsensusHash,
+    /// The reward cycle whose signer set the sibling was proposed to. A rival in another
+    /// tenure can belong to a different reward cycle than the proposal.
+    pub reward_cycle: u64,
     /// The time (epoch seconds) at which we placed our own signature on it, if we ever did.
     /// A signed sibling bars a pre-commit permanently; one we only pre-committed to bars it
     /// for a window.
@@ -3387,14 +3613,37 @@ pub struct SiblingCommitment {
     /// The time (epoch seconds) at which we first committed to it, by pre-commit or by
     /// signature (`approved_time`)
     pub committed_at: Option<u64>,
+    /// As [`SignedConflictInfo::last_endorsed`]
+    pub last_endorsed: u64,
+    /// As [`SignedConflictInfo::superseded_by`]
+    pub superseded_by: Option<SupersededBy>,
+}
+
+impl SiblingCommitment {
+    /// This commitment as a conflict at `stacks_height`, for the liveness and reorg-permit
+    /// checks shared with signing time.
+    pub fn as_conflict(&self, stacks_height: u64) -> SignedConflictInfo {
+        SignedConflictInfo {
+            consensus_hash: self.consensus_hash.clone(),
+            signer_signature_hash: self.signer_signature_hash.clone(),
+            stacks_height,
+            last_endorsed: self.last_endorsed,
+            signed_self: self.signed_self,
+            superseded_by: self.superseded_by.clone(),
+        }
+    }
 }
 
 impl FromRow<SiblingCommitment> for SiblingCommitment {
     fn from_row(row: &rusqlite::Row) -> Result<Self, DBError> {
         Ok(SiblingCommitment {
             signer_signature_hash: Sha512Trunc256Sum::from_column(row, "signer_signature_hash")?,
+            consensus_hash: ConsensusHash::from_column(row, "consensus_hash")?,
+            reward_cycle: u64::from_column(row, "reward_cycle")?,
             signed_self: row.get("signed_self")?,
             committed_at: row.get("committed_at")?,
+            last_endorsed: u64::from_column(row, "last_endorsed")?,
+            superseded_by: superseded_by_from_row(row)?,
         })
     }
 }
@@ -3413,13 +3662,26 @@ pub struct ReorgPermit<'a> {
 
 /// The sortition of a tenure we permitted to reorg another tenure, as carried by
 /// [`SignedConflictInfo::superseded_by`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SupersededBy {
     /// The consensus hash of the permitting tenure
     pub consensus_hash: ConsensusHash,
     /// The burn block hash of the permitting tenure's sortition, used to ask the node whether
     /// that sortition is still canonical
     pub burn_block_hash: BurnchainHeaderHash,
+}
+
+/// The `superseded_by_*` columns of a row joined against `superseded_tenures`.
+fn superseded_by_from_row(row: &rusqlite::Row) -> Result<Option<SupersededBy>, DBError> {
+    let consensus_hash: Option<ConsensusHash> = row.get("superseded_by_consensus_hash")?;
+    let burn_block_hash: Option<BurnchainHeaderHash> = row.get("superseded_by_burn_block_hash")?;
+    Ok(match (consensus_hash, burn_block_hash) {
+        (Some(consensus_hash), Some(burn_block_hash)) => Some(SupersededBy {
+            consensus_hash,
+            burn_block_hash,
+        }),
+        _ => None,
+    })
 }
 
 impl FromRow<SignedConflictInfo> for SignedConflictInfo {
@@ -3429,16 +3691,7 @@ impl FromRow<SignedConflictInfo> for SignedConflictInfo {
         let stacks_height = u64::from_column(row, "stacks_height")?;
         let last_endorsed = u64::from_column(row, "last_endorsed")?;
         let signed_self: Option<u64> = row.get("signed_self")?;
-        let superseded_by_ch: Option<ConsensusHash> = row.get("superseded_by_consensus_hash")?;
-        let superseded_by_bbh: Option<BurnchainHeaderHash> =
-            row.get("superseded_by_burn_block_hash")?;
-        let superseded_by = match (superseded_by_ch, superseded_by_bbh) {
-            (Some(consensus_hash), Some(burn_block_hash)) => Some(SupersededBy {
-                consensus_hash,
-                burn_block_hash,
-            }),
-            _ => None,
-        };
+        let superseded_by = superseded_by_from_row(row)?;
         Ok(SignedConflictInfo {
             consensus_hash,
             signer_signature_hash,
@@ -3723,6 +3976,256 @@ pub mod tests {
         assert_eq!(stats.blocks, 4);
         assert!(db.block_lookup(&reorging).unwrap().is_some());
         assert!(db.block_lookup(&low_claim).unwrap().is_some());
+    }
+
+    #[test]
+    fn test_every_block_state_is_height_validated_or_unchecked() {
+        // A state in neither list would be ignored by pruning and never evicted
+        let states: Vec<_> = (0..=u8::MAX)
+            .map_while(|value| BlockState::try_from(value).ok())
+            .collect();
+        assert_eq!(
+            states.len(),
+            HEIGHT_VALIDATED_STATES.len() + HEIGHT_UNCHECKED_STATES.len()
+        );
+        for state in states {
+            assert_ne!(
+                HEIGHT_VALIDATED_STATES.contains(&state),
+                HEIGHT_UNCHECKED_STATES.contains(&state),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_prune_ignores_heights_the_node_never_validated() {
+        // The height of a proposal the node has not validated, or has rejected, is unchecked:
+        // it does not keep its tenure, and the block goes with the tenure.
+        for state in HEIGHT_UNCHECKED_STATES {
+            let mut db = SignerDb::new(tmp_db_path()).unwrap();
+            let hashes = prune_test_seed_data(&mut db);
+            // In tenure A (elected at 50, before the tenure in charge): one above the cutoff,
+            // one at the cutoff itself, and one below it
+            let above = prune_test_insert_stx_block(&mut db, 50, 1_000, state);
+            let at_cutoff = prune_test_insert_stx_block(&mut db, 50, 5, state);
+            let below = prune_test_insert_stx_block(&mut db, 50, 3, state);
+
+            while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+            for hash in [&above, &at_cutoff, &below, &hashes[0], &hashes[1]] {
+                assert!(db.block_lookup(hash).unwrap().is_none(), "{state}");
+                assert!(db.get_block_signatures(hash).unwrap().is_empty(), "{state}");
+            }
+            // Only the tenure in charge and the tip's tenure are left, as without the proposals
+            assert_eq!(prune_test_table_count(&db, "blocks"), 4, "{state}");
+            assert!(db.get_burn_block_by_ch(&prune_test_ch(50)).is_err());
+        }
+    }
+
+    #[test]
+    fn test_prune_keeps_tenures_with_a_validated_height_at_or_above_the_cutoff() {
+        // An older tenure still producing blocks is kept as a whole, on the strength of a
+        // height the node validated or the signer set accepted.
+        for state in HEIGHT_VALIDATED_STATES {
+            let mut db = SignerDb::new(tmp_db_path()).unwrap();
+            let hashes = prune_test_seed_data(&mut db);
+            let validated = prune_test_insert_stx_block(&mut db, 50, 5, state);
+            // kept with its tenure, whatever its own height
+            let unvalidated =
+                prune_test_insert_stx_block(&mut db, 50, 1_000, BlockState::GloballyRejected);
+
+            while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+            for hash in [&validated, &unvalidated, &hashes[0], &hashes[1]] {
+                assert!(db.block_lookup(hash).unwrap().is_some(), "{state}");
+            }
+            // while tenure B, which has nothing at or above the cutoff, still goes
+            for hash in &hashes[2..4] {
+                assert!(db.block_lookup(hash).unwrap().is_none(), "{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_prune_ignores_unvalidated_heights_of_unknown_elections() {
+        // The same rule for a tenure whose burn block this signer never recorded, which is
+        // removed by age: an unchecked height neither keeps it nor hides it from the scan.
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        prune_test_seed_data(&mut db);
+        let anchor = 1_000_000u64;
+        prune_test_set_burn_block_times(&db, anchor);
+        let old = anchor - prune_test_params(1).orphaned_update_max_age.as_secs() - 1;
+
+        // A tenure with nothing but a rejected proposal above the cutoff
+        let only_rejected =
+            prune_test_insert_stx_block(&mut db, 10_000, 1_000, BlockState::GloballyRejected);
+        // A tenure with an accepted block below the cutoff and such a proposal
+        let accepted =
+            prune_test_insert_stx_block(&mut db, 10_001, 2, BlockState::GloballyAccepted);
+        let rejected =
+            prune_test_insert_stx_block(&mut db, 10_001, 1_000, BlockState::LocallyRejected);
+        // A tenure with a validated height above the cutoff stays, however old its activity
+        let kept = prune_test_insert_stx_block(&mut db, 10_002, 9, BlockState::LocallyAccepted);
+        for hash in [&only_rejected, &accepted, &rejected, &kept] {
+            prune_test_set_old_activity(&mut db, hash, old);
+        }
+
+        while db.prune(&prune_test_params(100)).unwrap().removed_any() {}
+
+        for hash in [&only_rejected, &accepted, &rejected] {
+            assert!(db.block_lookup(hash).unwrap().is_none());
+        }
+        assert!(db.block_lookup(&kept).unwrap().is_some());
+    }
+
+    /// Store a proposal of the tenure elected at `sortition`, proposed at `proposed_time`, after
+    /// `shape` has set its state, with one row in each per-block table
+    fn evict_test_insert(
+        db: &mut SignerDb,
+        sortition: u64,
+        proposed_time: u64,
+        shape: impl FnOnce(&mut BlockInfo),
+    ) -> Sha512Trunc256Sum {
+        let (mut block_info, _) = create_block_override(|b| {
+            b.block.header.consensus_hash = prune_test_ch(sortition);
+            // distinct blocks
+            b.block.header.chain_length = 1_000 + proposed_time;
+        });
+        block_info.proposed_time = proposed_time;
+        shape(&mut block_info);
+        db.insert_block(&block_info).unwrap();
+        let hash = block_info.signer_signature_hash();
+        let signer = StacksAddress::p2pkh(
+            false,
+            &StacksPublicKey::from_private(&StacksPrivateKey::random()),
+        );
+        db.add_block_signature(&hash, &signer, &MessageSignature::empty())
+            .unwrap();
+        db.add_block_pre_commit(&hash, &signer).unwrap();
+        // from another signer: a signer's rejection is not recorded next to its signature
+        let rejecter = StacksAddress::p2pkh(
+            false,
+            &StacksPublicKey::from_private(&StacksPrivateKey::random()),
+        );
+        db.add_block_rejection_signer_addr(&hash, &rejecter, RejectReasonPrefix::InvalidMiner)
+            .unwrap();
+        db.insert_pending_block_validation(&hash, proposed_time)
+            .unwrap();
+        hash
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_keeps_the_newest_of_the_tenure() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        // Ten proposals of one tenure, in each uncommitted state, and one of another tenure
+        let states = HEIGHT_UNCHECKED_STATES;
+        let hashes: Vec<_> = (0..10usize)
+            .map(|i| {
+                let state = states[i % states.len()];
+                evict_test_insert(&mut db, 50, 1_000 + i as u64, |b| b.state = state)
+            })
+            .collect();
+        let other = evict_test_insert(&mut db, 60, 1, |b| b.state = BlockState::Unprocessed);
+
+        // within the limit nothing goes
+        let tenure = prune_test_ch(50);
+        assert_eq!(
+            db.evict_uncommitted_proposals(&tenure, 10, None).unwrap(),
+            0
+        );
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 4, None).unwrap(), 6);
+
+        // the six oldest are gone with their per-block rows, the four newest are whole
+        for (i, hash) in hashes.iter().enumerate() {
+            let kept = i >= 6;
+            assert_eq!(db.block_lookup(hash).unwrap().is_some(), kept, "block {i}");
+            for table in PER_BLOCK_TABLES {
+                let count: i64 = db
+                    .db
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE signer_signature_hash = ?1"),
+                        params![hash.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, i64::from(kept), "{table} of block {i}");
+            }
+        }
+        // another tenure is not touched, and a second call has nothing left to do
+        assert!(db.block_lookup(&other).unwrap().is_some());
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 4, None).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_never_removes_a_committed_or_endorsed_block() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        // The oldest rows of the tenure: blocks in a validated state, and blocks that ended
+        // up rejected after the node found them valid or after we or the signer set signed
+        let mut kept = Vec::new();
+        for (i, state) in HEIGHT_VALIDATED_STATES.into_iter().enumerate() {
+            kept.push(evict_test_insert(&mut db, 50, i as u64, |b| {
+                b.state = state
+            }));
+        }
+        kept.push(evict_test_insert(&mut db, 50, 10, |b| {
+            b.state = BlockState::GloballyRejected;
+            b.approved_time = Some(10);
+        }));
+        kept.push(evict_test_insert(&mut db, 50, 11, |b| {
+            b.state = BlockState::GloballyRejected;
+            b.signed_self = Some(11);
+        }));
+        kept.push(evict_test_insert(&mut db, 50, 12, |b| {
+            b.state = BlockState::LocallyRejected;
+            b.signed_group = Some(12);
+        }));
+        // Newer than all of those: proposals we never committed to, though the node found
+        // them valid (siblings of a block we are committed to)
+        let uncommitted: Vec<_> = (0..3u64)
+            .map(|i| {
+                evict_test_insert(&mut db, 50, 100 + i, |b| {
+                    b.state = BlockState::Unprocessed;
+                    b.valid = Some(true);
+                })
+            })
+            .collect();
+
+        let tenure = prune_test_ch(50);
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 1, None).unwrap(), 2);
+        for hash in &kept {
+            assert!(db.block_lookup(hash).unwrap().is_some());
+        }
+        assert!(db.block_lookup(&uncommitted[2]).unwrap().is_some());
+        // even with no room at all for uncommitted proposals
+        assert_eq!(db.evict_uncommitted_proposals(&tenure, 0, None).unwrap(), 1);
+        for hash in &kept {
+            assert!(db.block_lookup(hash).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn test_evict_uncommitted_proposals_leaves_the_protected_proposal() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        let hashes: Vec<_> = (0..5u64)
+            .map(|i| {
+                evict_test_insert(&mut db, 50, 1_000 + i, |b| {
+                    b.state = BlockState::Unprocessed
+                })
+            })
+            .collect();
+
+        // The oldest is the one the node is validating: it stays, and is not counted
+        let tenure = prune_test_ch(50);
+        assert_eq!(
+            db.evict_uncommitted_proposals(&tenure, 2, Some(&hashes[0]))
+                .unwrap(),
+            2
+        );
+        let left: Vec<_> = hashes
+            .iter()
+            .map(|hash| db.block_lookup(hash).unwrap().is_some())
+            .collect();
+        assert_eq!(left, [true, false, false, true, true]);
     }
 
     #[test]
@@ -4328,6 +4831,336 @@ pub mod tests {
         // Timestamps of recorded burn blocks are aged by height only, whatever their age
         assert_eq!(count(&db, &prune_test_ch(50)), 0);
         assert_eq!(count(&db, &prune_test_ch(250)), 3);
+    }
+
+    /// A pruning pass holds the write lock on the signer's own thread, so no statement of it
+    /// may cost more as a table grows: none may read a whole table, and none may sort. This runs
+    /// a pass that reaches every statement, and checks the query plan of each of them.
+    ///
+    /// A statement that fails here needs an index, or, if what it reads is bounded by other
+    /// means, an entry in `allowed` saying by what.
+    #[test]
+    fn test_prune_statements_never_scan_or_sort_a_table() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+        // (a fragment of the statement, the plan step it is allowed, what bounds it)
+        let allowed = [
+            (
+                "SELECT received_time FROM burn_blocks ORDER BY block_height DESC LIMIT 1",
+                "SCAN burn_blocks USING INDEX burn_blocks_height",
+                "reads the first entry of the index only",
+            ),
+            (
+                "CROSS JOIN blocks b",
+                "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+                "see `known_election_blocks`: orders the blocks of one tenure at a time, and \
+                 stops at the batch size",
+            ),
+            (
+                "WITH candidates AS MATERIALIZED",
+                "SCAN blocks USING COVERING INDEX blocks_consensus_hash_state_height",
+                "see `expired_unknown_elections`: an index-only scan of the stored blocks, \
+                 which the per-tenure proposal limit and the pruning of known tenures bound",
+            ),
+            (
+                "WITH candidates AS MATERIALIZED",
+                "SCAN c",
+                "the materialized candidates of the same statement",
+            ),
+            (
+                "DELETE FROM burn_blocks WHERE rowid IN",
+                "SCAN candidate",
+                "a subquery limited to one batch",
+            ),
+        ];
+
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        prune_test_seed_data(&mut db);
+        // Rows that every branch of the pass has something to look at
+        let anchor = 1_000_000u64;
+        prune_test_set_burn_block_times(&db, anchor);
+        let unknown = prune_test_ch(10_000);
+        db.db
+            .execute(
+                "INSERT INTO burn_block_updates_received_times
+                 (signer_addr, burn_block_consensus_hash, received_time) VALUES ('a', ?1, 1)",
+                params![unknown],
+            )
+            .unwrap();
+        db.update_last_activity_time(&unknown, 1).unwrap();
+
+        // The statements of the pass, as SQLite ran them (with their parameters filled in)
+        let traced = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = traced.clone();
+        db.db
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(stmt, _) = event {
+                        if let Some(sql) = stmt.expanded_sql() {
+                            sink.lock().unwrap().push(sql);
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        // A batch with room to spare, so that the branches that wait for the others run too
+        db.prune(&prune_test_params(1_000)).unwrap();
+        db.db
+            .trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent<'_>)>)
+            .unwrap();
+        let statements = std::mem::take(&mut *traced.lock().unwrap());
+
+        // The pass must have reached the statements this test is about
+        for expected in [
+            "DELETE FROM burn_block_updates_received_times",
+            "u.received_time <",
+            "DELETE FROM tenure_activity",
+            "ta.last_activity_time <",
+            "DELETE FROM burn_blocks",
+            "WITH candidates AS MATERIALIZED",
+            "DELETE FROM signer_state_machine_updates",
+        ] {
+            assert!(
+                statements.iter().any(|sql| sql.contains(expected)),
+                "the traced pass did not run a statement with `{expected}`"
+            );
+        }
+
+        let mut failures = Vec::new();
+        let mut used = vec![false; allowed.len()];
+        for sql in &statements {
+            let is_query = ["SELECT", "DELETE", "UPDATE", "INSERT", "WITH"]
+                .iter()
+                .any(|keyword| sql.trim_start().starts_with(keyword));
+            if !is_query {
+                continue;
+            }
+            let plan: Vec<String> = db
+                .db
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for step in &plan {
+                let scans = step.starts_with("SCAN");
+                let sorts = step.contains("TEMP B-TREE");
+                let exception = allowed.iter().position(|(fragment, allowed_step, _)| {
+                    sql.contains(fragment) && step == allowed_step
+                });
+                if let Some(index) = exception {
+                    used[index] = true;
+                }
+                let is_allowed = exception.is_some();
+                if (scans || sorts) && !is_allowed {
+                    failures.push(format!("`{step}` in: {sql}"));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "pruning statements that scan or sort a table:\n{}",
+            failures.join("\n")
+        );
+        for ((fragment, step, _), used) in allowed.iter().zip(used) {
+            assert!(
+                used,
+                "exception no longer needed: `{step}` for `{fragment}`"
+            );
+        }
+    }
+
+    /// Every table of the signer db must say what keeps it from growing without bound: most of
+    /// what the signer stores comes from miners and other signers, who can send as much of it as
+    /// they like. A new table fails here until it is added with its answer, which should name
+    /// the limit that applies when the sender is trying to fill the table, not what honest
+    /// senders happen to produce.
+    #[test]
+    fn test_every_table_declares_what_bounds_it() {
+        // (table, who decides what is written, what bounds it)
+        let bounds = [
+            ("db_config", "the signer", "one row"),
+            (
+                "signer_states",
+                "the signer",
+                "one row per reward cycle; pruned by cycle",
+            ),
+            ("stackerdb_tracking", "the signer", "one row per own slot"),
+            (
+                "block_validated_by_replay_txs",
+                "nobody",
+                "nothing writes it any more",
+            ),
+            (
+                "burn_blocks",
+                "the signer's node",
+                "one row per burn block; pruned by height",
+            ),
+            (
+                "superseded_tenures",
+                "the signer",
+                "one row per reorg it allowed; pruned by height",
+            ),
+            (
+                "blocks",
+                "miners",
+                "stored only for a tenure the node has a sortition for, at most \
+                 MAX_UNCOMMITTED_PROPOSALS_PER_TENURE unendorsed proposals per tenure; pruned \
+                 by validated height",
+            ),
+            (
+                "block_validations_pending",
+                "miners",
+                "one row per stored block; removed with it",
+            ),
+            (
+                "block_signatures",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "block_pre_commits",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "block_rejection_signer_addrs",
+                "signers",
+                "stored only for a stored block, one row per block and signer; removed with it",
+            ),
+            (
+                "signer_pending_pre_commit_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_pending_signature_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_pending_rejection_responses",
+                "signers",
+                "3 rows per signer (eviction trigger)",
+            ),
+            (
+                "signer_state_machine_updates",
+                "signers",
+                "one row per signer and reward cycle; pruned by cycle",
+            ),
+            (
+                "burn_block_updates_received_times",
+                "signers",
+                "MAX_BURN_BLOCK_UPDATES_PER_SIGNER rows per signer; pruned by height and age",
+            ),
+            (
+                "tenure_activity",
+                "miners",
+                "one row per tenure with a proposal that passed the sortition checks; pruned \
+                 by height and age",
+            ),
+        ];
+
+        let db = SignerDb::new(tmp_db_path()).unwrap();
+        let tables: Vec<String> = db
+            .db
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in &tables {
+            assert!(
+                bounds.iter().any(|(name, _, _)| name == table),
+                "table `{table}` does not say what bounds its growth"
+            );
+        }
+        for (name, _, _) in bounds {
+            assert!(
+                tables.iter().any(|table| table == name),
+                "table `{name}` no longer exists"
+            );
+        }
+    }
+
+    #[test]
+    fn test_burn_block_timestamps_are_limited_per_signer() {
+        let mut db = SignerDb::new(tmp_db_path()).unwrap();
+        let flooder = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let other = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        let update = |burn_block: ConsensusHash| {
+            StateMachineUpdate::new(
+                0,
+                3,
+                StateMachineUpdateContent::V0 {
+                    burn_block,
+                    burn_block_height: 100,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .unwrap()
+        };
+        let count = |db: &SignerDb, signer: &StacksAddress| -> u64 {
+            db.db
+                .query_row(
+                    "SELECT COUNT(*) FROM burn_block_updates_received_times
+                     WHERE signer_addr = ?1",
+                    params![signer.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let has = |db: &SignerDb, signer: &StacksAddress, ch: &ConsensusHash| -> bool {
+            db.db
+                .query_row(
+                    "SELECT COUNT(*) FROM burn_block_updates_received_times
+                     WHERE signer_addr = ?1 AND burn_block_consensus_hash = ?2",
+                    params![signer.to_string(), ch],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+                > 0
+        };
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+
+        db.insert_state_machine_update(1, &other, &update(prune_test_ch(0)), &start)
+            .unwrap();
+
+        // One signer reports a different burn block in every update. Several arrive within the
+        // same second.
+        let excess = 50;
+        for i in 0..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess {
+            let received = start + Duration::from_secs(i / 3);
+            db.insert_state_machine_update(1, &flooder, &update(prune_test_ch(i)), &received)
+                .unwrap();
+        }
+
+        // Only its newest timestamps are kept, and nobody else's are affected
+        assert_eq!(count(&db, &flooder), MAX_BURN_BLOCK_UPDATES_PER_SIGNER);
+        assert_eq!(count(&db, &other), 1);
+        for i in 0..excess {
+            assert!(!has(&db, &flooder, &prune_test_ch(i)), "{i} should be gone");
+        }
+        for i in excess..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess {
+            assert!(has(&db, &flooder, &prune_test_ch(i)), "{i} should be kept");
+        }
+
+        // Reporting a burn block it already has a timestamp for removes nothing
+        let last = MAX_BURN_BLOCK_UPDATES_PER_SIGNER + excess - 1;
+        db.insert_state_machine_update(
+            1,
+            &flooder,
+            &update(prune_test_ch(last)),
+            &(start + Duration::from_secs(10_000)),
+        )
+        .unwrap();
+        assert_eq!(count(&db, &flooder), MAX_BURN_BLOCK_UPDATES_PER_SIGNER);
+        assert!(has(&db, &flooder, &prune_test_ch(excess)));
     }
 
     #[test]
@@ -5170,6 +6003,74 @@ pub mod tests {
             .expect("Unable to insert block into db");
 
         assert_eq!(db.get_canonical_tip().unwrap().unwrap(), block_info_2);
+    }
+
+    #[test]
+    fn sibling_commitments_span_tenures() {
+        let mut db = SignerDb::new(tmp_db_path()).expect("Failed to create signer db");
+        let tenure_1 = ConsensusHash([0x01; 20]);
+        let tenure_2 = ConsensusHash([0x02; 20]);
+        let block = |tenure: &ConsensusHash, height: u64, seed: u8| {
+            create_block_override(|b| {
+                b.block.header.consensus_hash = tenure.clone();
+                b.block.header.miner_signature = MessageSignature([seed; 65]);
+                b.block.header.chain_length = height;
+            })
+            .0
+        };
+        // The previous tenure's extend, pre-committed and since signed by the group.
+        let mut extend = block(&tenure_1, 5, 1);
+        extend.mark_pre_committed().unwrap();
+        extend.signed_group = Some(70);
+        db.insert_block(&extend).unwrap();
+        // A same-tenure sibling we signed, and a block we only validated.
+        let mut sibling = block(&tenure_1, 5, 2);
+        sibling.signed_self = Some(40);
+        sibling.mark_locally_accepted(false).unwrap();
+        db.insert_block(&sibling).unwrap();
+        let mut validated = block(&tenure_2, 5, 3);
+        validated.valid = Some(true);
+        db.insert_block(&validated).unwrap();
+        // At another height.
+        let mut other_height = block(&tenure_1, 6, 4);
+        other_height.mark_pre_committed().unwrap();
+        db.insert_block(&other_height).unwrap();
+        let permitting_bbh = BurnchainHeaderHash([0x88; 32]);
+        db.mark_tenure_superseded(&tenure_1, 42, &tenure_2, &permitting_bbh)
+            .unwrap();
+
+        // Asked on behalf of the next tenure's tenure-start block at the same height.
+        let tenure_start = block(&tenure_2, 5, 5);
+        let mut commitments = db
+            .get_sibling_commitments(5, &tenure_start.block.header.signer_signature_hash())
+            .unwrap();
+        commitments.sort_by_key(|c| c.last_endorsed);
+        assert_eq!(commitments.len(), 2);
+        let (signed, pre_committed) = (&commitments[0], &commitments[1]);
+        assert_eq!(
+            signed.signer_signature_hash,
+            sibling.block.header.signer_signature_hash()
+        );
+        assert_eq!(signed.signed_self, Some(40));
+        assert_eq!(signed.last_endorsed, 40);
+        assert_eq!(
+            pre_committed.signer_signature_hash,
+            extend.block.header.signer_signature_hash()
+        );
+        assert_eq!(pre_committed.consensus_hash, tenure_1);
+        assert_eq!(pre_committed.reward_cycle, extend.reward_cycle);
+        assert!(pre_committed.signed_self.is_none());
+        assert_eq!(pre_committed.committed_at, extend.approved_time);
+        assert_eq!(pre_committed.last_endorsed, 70);
+        let superseded_by = pre_committed.superseded_by.as_ref().unwrap();
+        assert_eq!(superseded_by.consensus_hash, tenure_2);
+        assert_eq!(superseded_by.burn_block_hash, permitting_bbh);
+
+        // The proposal is never its own sibling.
+        let commitments = db
+            .get_sibling_commitments(5, &extend.block.header.signer_signature_hash())
+            .unwrap();
+        assert_eq!(commitments.len(), 1);
     }
 
     #[test]
@@ -7019,6 +7920,87 @@ pub mod tests {
                         .optional()
                         .unwrap();
                     assert_eq!(index.as_deref(), Some("blocks_message_info"));
+
+                    // Set up for V24: the unbounded history of a db from before the per-signer
+                    // limit. One signer is over the limit, one is under it.
+                    for i in 0..MAX_BURN_BLOCK_UPDATES_PER_SIGNER + 10 {
+                        signer_db
+                            .db
+                            .execute(
+                                "INSERT INTO burn_block_updates_received_times
+                                 (signer_addr, burn_block_consensus_hash, received_time)
+                                 VALUES ('over', ?1, ?2)",
+                                params![format!("over-{i}"), u64_to_sql(1_000 + i).unwrap()],
+                            )
+                            .unwrap();
+                    }
+                    for i in 0..5u64 {
+                        signer_db
+                            .db
+                            .execute(
+                                "INSERT INTO burn_block_updates_received_times
+                                 (signer_addr, burn_block_consensus_hash, received_time)
+                                 VALUES ('under', ?1, ?2)",
+                                params![format!("under-{i}"), u64_to_sql(i).unwrap()],
+                            )
+                            .unwrap();
+                    }
+                }
+                SchemaVersion::V24 => {
+                    // The migration trimmed the signer over the limit to its newest timestamps
+                    // and left the other alone.
+                    let (count, oldest): (u64, u64) = signer_db
+                        .db
+                        .query_row(
+                            "SELECT COUNT(*), MIN(received_time)
+                             FROM burn_block_updates_received_times WHERE signer_addr = 'over'",
+                            [],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        count, MAX_BURN_BLOCK_UPDATES_PER_SIGNER,
+                        "the V24 migration trims to the per-signer limit: update one to match \
+                         the other only by adding a new migration"
+                    );
+                    assert_eq!(oldest, 1_010, "the oldest timestamps are the ones removed");
+                    let under: u64 = signer_db
+                        .db
+                        .query_row(
+                            "SELECT COUNT(*) FROM burn_block_updates_received_times
+                             WHERE signer_addr = 'under'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(under, 5);
+                    signer_db
+                        .db
+                        .execute("DELETE FROM burn_block_updates_received_times", [])
+                        .unwrap();
+
+                    // The pruner's delete of orphaned burn block timestamps reads them through
+                    // the `received_time` index: no table scan, no sort.
+                    let plan: Vec<String> = signer_db
+                        .db
+                        .prepare(&format!(
+                            "EXPLAIN QUERY PLAN {PRUNE_ORPHANED_BURN_BLOCK_UPDATES}"
+                        ))
+                        .unwrap()
+                        .query_map(params![1i64, 100i64], |row| row.get(3))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    assert!(
+                        plan.iter()
+                            .any(|step| step
+                                .contains("burn_block_updates_received_times_received_time")),
+                        "the orphan delete should use the received_time index, got: {plan:?}"
+                    );
+                    assert!(
+                        !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+                        "the orphan delete should not sort, got: {plan:?}"
+                    );
                 }
             }
         }

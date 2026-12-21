@@ -31,6 +31,7 @@ use crate::net::http::{
     HttpResponsePayload, HttpResponsePreamble, HttpServerError,
 };
 use crate::net::httpcore::{RPCRequestHandler, StacksHttpResponse};
+use crate::net::p2p::StacksTipInfo;
 use crate::net::{Error as NetError, StacksNodeState};
 
 pub static RPC_TENURE_FORKING_INFO_PATH: &str = "/v3/tenures/fork_info";
@@ -66,6 +67,15 @@ pub struct TenureForkingInfo {
     /// tenure's first block.
     #[serde(with = "prefix_opt_hex")]
     pub first_block_mined: Option<StacksBlockId>,
+    /// Height of the node's canonical Stacks tip when this entry was produced. For a Nakamoto
+    /// tenure, `first_block_mined` is resolved against that same tip, so that a tenure
+    /// without a first block can be told apart from one whose blocks the node has not
+    /// processed yet without a second, separately timed request for the tip. (A pre-Nakamoto
+    /// tenure's first block is looked up by consensus hash alone, not relative to a tip.)
+    ///
+    /// `None` only when read from a node built before this field existed.
+    #[serde(default)]
+    pub stacks_tip_height: Option<u64>,
     /// Deprecated. Always `null`. It will be removed in a future release.
     ///
     /// Existed to support signer's tx-replay feature, which has been removed. The key
@@ -149,7 +159,7 @@ impl TenureForkingInfo {
         sn: &BlockSnapshot,
         sortdb: &SortitionDB,
         chainstate: &StacksChainState,
-        tip_block_id: &StacksBlockId,
+        stacks_tip: &StacksTipInfo,
     ) -> Result<Self, ChainError> {
         let first_block_mined = if !sn.sortition {
             None
@@ -173,7 +183,7 @@ impl TenureForkingInfo {
             } else {
                 NakamotoChainState::get_nakamoto_tenure_start_block_header(
                     &mut chainstate.index_conn(),
-                    tip_block_id,
+                    &stacks_tip.block_id(),
                     &sn.consensus_hash,
                 )?
                 .map(|header| header.index_block_hash())
@@ -187,6 +197,7 @@ impl TenureForkingInfo {
             consensus_hash: sn.consensus_hash.clone(),
             was_sortition: sn.sortition,
             first_block_mined,
+            stacks_tip_height: Some(stacks_tip.height),
             // Deprecated; see the field's documentation.
             nakamoto_blocks: None,
         })
@@ -228,7 +239,7 @@ impl RPCRequestHandler for GetTenuresForkInfo {
                 &cursor,
                 sortdb,
                 chainstate,
-                &network.stacks_tip.block_id(),
+                &network.stacks_tip,
             )?);
             let mut depth = 0;
             while depth < DEPTH_LIMIT && cursor.consensus_hash != recurse_end {
@@ -243,7 +254,7 @@ impl RPCRequestHandler for GetTenuresForkInfo {
                         &cursor,
                         sortdb,
                         chainstate,
-                        &network.stacks_tip.block_id(),
+                        &network.stacks_tip,
                     )?);
                     depth += 1;
                 }
