@@ -1,1 +1,0 @@
-Each entry of the `/v3/tenures/fork_info` response now includes `stacks_tip_height`, the height of the node's canonical Stacks tip when the entry was produced.
