@@ -17,14 +17,14 @@ use std::fmt::Debug;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use blockstack_lib::chainstate::stacks::boot::RewardSet;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
 use clarity::codec::StacksMessageCodec;
 use hashbrown::HashMap;
 use libsigner::{SignerEntries, SignerEvent, SignerRunLoop};
 use reqwest::StatusCode;
 use stacks_common::types::chainstate::{ConsensusHash, StacksBlockId};
 use stacks_common::{debug, error, info, warn};
+use stackslib::chainstate::stacks::boot::RewardSet;
+use stackslib::net::api::getsortition::SortitionInfo;
 
 use crate::chainstate::v1::SortitionsView;
 use crate::client::{retry_with_exponential_backoff, ClientError, RetryError, StacksClient};
@@ -1094,10 +1094,10 @@ impl<Signer: SignerTrait<T>, T: StacksMessageCodec + Clone + Send + Debug>
 
 #[cfg(test)]
 mod tests {
-    use blockstack_lib::chainstate::stacks::boot::NakamotoSignerEntry;
     use libsigner::SignerEntries;
     use rand::{thread_rng, Rng, RngCore};
     use stacks_common::types::chainstate::{ConsensusHash, StacksPublicKey};
+    use stackslib::chainstate::stacks::boot::NakamotoSignerEntry;
 
     use super::{
         oldest_active_reward_cycle, BurnBlock, PoxGeometry, RewardCycleInfo, SignerBurnView,
@@ -1420,11 +1420,6 @@ mod reward_set_refresh_tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use blockstack_lib::chainstate::stacks::boot::{
-        NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetV0,
-    };
-    use blockstack_lib::net::api::getstackers::GetStackersResponse;
-    use blockstack_lib::net::api::getstackersetcalculationblock::GetStackerSetCalculationBlockResponse;
     use clarity::vm::types::{PrincipalData, TupleData};
     use clarity::vm::{ClarityName, Value as ClarityValue};
     use libsigner::v0::messages::SignerMessage;
@@ -1433,6 +1428,11 @@ mod reward_set_refresh_tests {
         StacksPublicKey,
     };
     use stacks_common::util::hash::Sha512Trunc256Sum;
+    use stackslib::chainstate::stacks::boot::{
+        NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetV0,
+    };
+    use stackslib::net::api::getstackers::GetStackersResponse;
+    use stackslib::net::api::getstackersetcalculationblock::GetStackerSetCalculationBlockResponse;
 
     use super::{BurnBlock, ConfiguredSigner, PoxGeometry, RunLoop, SignerBurnView};
     use crate::client::tests::{

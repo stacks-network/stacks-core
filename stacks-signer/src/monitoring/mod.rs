@@ -54,8 +54,8 @@ SignerAgreementStateConflict {
 #[cfg(feature = "monitoring_prom")]
 pub mod actions {
     use ::prometheus::HistogramTimer;
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
     use stacks_common::error;
+    use stackslib::chainstate::nakamoto::NakamotoBlock;
 
     use crate::config::GlobalConfig;
     use crate::monitoring::prometheus::*;
@@ -195,8 +195,8 @@ pub mod actions {
 /// No-op actions for updating metrics
 #[cfg(not(feature = "monitoring_prom"))]
 pub mod actions {
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
     use stacks_common::info;
+    use stackslib::chainstate::nakamoto::NakamotoBlock;
 
     use crate::monitoring::{SignerAgreementStateChangeReason, SignerAgreementStateConflict};
     use crate::v0::signer_state::LocalStateMachine;

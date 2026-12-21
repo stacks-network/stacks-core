@@ -20,9 +20,6 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use blockstack_lib::chainstate::stacks::boot::RewardSet;
-use blockstack_lib::chainstate::stacks::TransactionVersion;
-use blockstack_lib::net::connection::DEFAULT_BLOCK_PROPOSAL_MAX_AGE_SECS;
 use clarity::util::hash::to_hex;
 use libsigner::SignerEntries;
 use serde::Deserialize;
@@ -32,6 +29,9 @@ use stacks_common::address::{
 use stacks_common::consts::{CHAIN_ID_MAINNET, CHAIN_ID_SIGNET, CHAIN_ID_TESTNET};
 use stacks_common::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
 use stacks_common::util::hash::Hash160;
+use stackslib::chainstate::stacks::boot::RewardSet;
+use stackslib::chainstate::stacks::TransactionVersion;
+use stackslib::net::connection::DEFAULT_BLOCK_PROPOSAL_MAX_AGE_SECS;
 
 use crate::client::SignerSlotID;
 use crate::runloop::PoxGeometry;

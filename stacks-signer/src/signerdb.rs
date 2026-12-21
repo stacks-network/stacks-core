@@ -19,12 +19,6 @@ use std::fmt::Display;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::{TenureChangeCause, TransactionPayload, MAX_EPOCH_SIZE};
-use blockstack_lib::util_lib::db::{
-    query_row, query_rows, sqlite_open, table_exists, tx_begin_immediate, u64_to_sql, DBTx,
-    Error as DBError, FromColumn, FromRow,
-};
 use clarity::types::chainstate::{BurnchainHeaderHash, StacksAddress, StacksPublicKey};
 use clarity::types::Address;
 use libsigner::v0::messages::{RejectReason, RejectReasonPrefix, StateMachineUpdate};
@@ -41,6 +35,12 @@ use stacks_common::util::secp256k1::MessageSignature;
 #[cfg(test)]
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
 use stacks_common::{debug, define_u8_enum, error, info};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::{TenureChangeCause, TransactionPayload, MAX_EPOCH_SIZE};
+use stackslib::util_lib::db::{
+    query_row, query_rows, sqlite_open, table_exists, tx_begin_immediate, u64_to_sql, DBTx,
+    Error as DBError, FromColumn, FromRow,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// A vote across the signer set for a block
@@ -3741,17 +3741,17 @@ pub mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-    use blockstack_lib::chainstate::stacks::{
-        StacksTransaction, TenureChangeCause, TenureChangePayload, TransactionAuth,
-        TransactionVersion,
-    };
     use clarity::types::chainstate::{StacksBlockId, StacksPrivateKey, StacksPublicKey};
     use clarity::types::PrivateKey;
     use clarity::util::hash::Hash160;
     use clarity::util::secp256k1::MessageSignature;
     use libsigner::v0::messages::{StateMachineUpdateContent, StateMachineUpdateMinerState};
     use libsigner::{BlockProposal, BlockProposalData};
+    use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+    use stackslib::chainstate::stacks::{
+        StacksTransaction, TenureChangeCause, TenureChangePayload, TransactionAuth,
+        TransactionVersion,
+    };
 
     use super::*;
     use crate::signerdb::NakamotoBlockVote;

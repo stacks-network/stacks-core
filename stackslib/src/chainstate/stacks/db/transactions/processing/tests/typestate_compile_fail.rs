@@ -19,9 +19,9 @@
 /// Full processing requires an explicit resource policy.
 ///
 /// ```compile_fail,E0599
-/// use blockstack_lib::chainstate::stacks::db::transactions::TransactionProcessor;
-/// use blockstack_lib::chainstate::stacks::db::ClarityTx;
-/// use blockstack_lib::chainstate::stacks::StacksTransaction;
+/// use stackslib::chainstate::stacks::db::transactions::TransactionProcessor;
+/// use stackslib::chainstate::stacks::db::ClarityTx;
+/// use stackslib::chainstate::stacks::StacksTransaction;
 ///
 /// fn process_without_a_resource_policy(
 ///     clarity_tx: &mut ClarityTx<'_, '_>,
@@ -38,9 +38,9 @@ struct ProcessRequiresResourcePolicy;
 /// Complete processing requires an explicit execute-or-skip disposition.
 ///
 /// ```compile_fail,E0599
-/// use blockstack_lib::chainstate::stacks::db::transactions::TransactionProcessor;
-/// use blockstack_lib::chainstate::stacks::db::ClarityTx;
-/// use blockstack_lib::chainstate::stacks::StacksTransaction;
+/// use stackslib::chainstate::stacks::db::transactions::TransactionProcessor;
+/// use stackslib::chainstate::stacks::db::ClarityTx;
+/// use stackslib::chainstate::stacks::StacksTransaction;
 ///
 /// fn bind_full_context_without_a_disposition(
 ///     clarity_tx: &mut ClarityTx<'_, '_>,
@@ -54,8 +54,8 @@ struct FullContextRequiresDisposition;
 /// Full processing requires a complete Clarity context.
 ///
 /// ```compile_fail,E0599
-/// use blockstack_lib::chainstate::stacks::db::transactions::TransactionProcessor;
-/// use blockstack_lib::chainstate::stacks::StacksTransaction;
+/// use stackslib::chainstate::stacks::db::transactions::TransactionProcessor;
+/// use stackslib::chainstate::stacks::StacksTransaction;
 ///
 /// fn process_without_a_clarity_context(tx: &StacksTransaction) {
 ///     TransactionProcessor::from(tx)
@@ -69,10 +69,10 @@ struct ProcessRequiresClarityContext;
 /// Payload-only context cannot perform complete transaction processing.
 ///
 /// ```compile_fail,E0599
-/// use blockstack_lib::chainstate::stacks::db::transactions::TransactionProcessor;
-/// use blockstack_lib::chainstate::stacks::db::StacksAccount;
-/// use blockstack_lib::chainstate::stacks::StacksTransaction;
-/// use blockstack_lib::clarity_vm::clarity::ClarityTransactionConnection;
+/// use stackslib::chainstate::stacks::db::transactions::TransactionProcessor;
+/// use stackslib::chainstate::stacks::db::StacksAccount;
+/// use stackslib::chainstate::stacks::StacksTransaction;
+/// use stackslib::clarity_vm::clarity::ClarityTransactionConnection;
 ///
 /// fn fully_process_with_a_payload_context(
 ///     clarity_tx: &mut ClarityTransactionConnection<'_, '_>,
@@ -90,9 +90,9 @@ struct FullProcessingRequiresFullContext;
 /// Full context cannot invoke the payload-only terminal operation.
 ///
 /// ```compile_fail,E0599
-/// use blockstack_lib::chainstate::stacks::db::transactions::TransactionProcessor;
-/// use blockstack_lib::chainstate::stacks::db::ClarityTx;
-/// use blockstack_lib::chainstate::stacks::StacksTransaction;
+/// use stackslib::chainstate::stacks::db::transactions::TransactionProcessor;
+/// use stackslib::chainstate::stacks::db::ClarityTx;
+/// use stackslib::chainstate::stacks::StacksTransaction;
 ///
 /// fn process_only_the_payload_with_a_full_context(
 ///     clarity_tx: &mut ClarityTx<'_, '_>,

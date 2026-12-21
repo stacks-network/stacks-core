@@ -15,11 +15,6 @@
 
 use std::time::Duration;
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::TenureChangePayload;
-use blockstack_lib::net::api::get_tenures_fork_info::TenureForkingInfo;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
-use blockstack_lib::util_lib::db::Error as DBError;
 use clarity::types::chainstate::{BurnchainHeaderHash, StacksAddress, StacksPublicKey};
 use clarity::util::get_epoch_time_secs;
 use clarity::util::hash::{Hash160, Sha512Trunc256Sum};
@@ -28,6 +23,11 @@ use libsigner::v0::messages::RejectReason;
 use libsigner::v0::signer_state::GlobalStateEvaluator;
 use stacks_common::types::chainstate::ConsensusHash;
 use stacks_common::{debug, info, warn};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::TenureChangePayload;
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
+use stackslib::net::api::getsortition::SortitionInfo;
+use stackslib::util_lib::db::Error as DBError;
 use v1::SortitionState as SortitionStateV1;
 use v2::SortitionState as SortitionStateV2;
 

@@ -12,7 +12,6 @@ keywords = [ "stacks", "stx", "bitcoin", "crypto", "blockstack", "decentralized"
 edition = "2021"
 
 [lib]
-name = "blockstack_lib"
 path = "src/lib.rs"
 
 [dependencies]

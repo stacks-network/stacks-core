@@ -52,7 +52,7 @@ pub enum ClientError {
     FailToSign(#[from] StackerDBError),
     /// Failed on a DBError
     #[error("SignerDB database error: {0}")]
-    SignerDBError(#[from] blockstack_lib::util_lib::db::Error),
+    SignerDBError(#[from] stackslib::util_lib::db::Error),
     /// Stacker-db instance rejected the chunk
     #[error("Stacker-db rejected the chunk. Reason: {0}")]
     PutChunkRejected(String),
@@ -187,13 +187,6 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    use blockstack_lib::chainstate::stacks::boot::{NakamotoSignerEntry, RewardSet, POX_4_NAME};
-    use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-    use blockstack_lib::net::api::getinfo::RPCPeerInfoData;
-    use blockstack_lib::net::api::getpoxinfo::{
-        RPCPoxCurrentCycleInfo, RPCPoxEpoch, RPCPoxInfoData, RPCPoxNextCycleInfo,
-    };
-    use blockstack_lib::util_lib::boot::boot_code_id;
     use clarity::vm::costs::ExecutionCost;
     use clarity::vm::Value as ClarityValue;
     use libsigner::SignerEntries;
@@ -205,6 +198,13 @@ pub(crate) mod tests {
     };
     use stacks_common::types::{StacksEpochId, StacksPublicKeyBuffer};
     use stacks_common::util::hash::{Hash160, Sha256Sum};
+    use stackslib::chainstate::stacks::boot::{NakamotoSignerEntry, RewardSet, POX_4_NAME};
+    use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+    use stackslib::net::api::getinfo::RPCPeerInfoData;
+    use stackslib::net::api::getpoxinfo::{
+        RPCPoxCurrentCycleInfo, RPCPoxEpoch, RPCPoxInfoData, RPCPoxNextCycleInfo,
+    };
+    use stackslib::util_lib::boot::boot_code_id;
 
     use super::*;
     use crate::config::{
