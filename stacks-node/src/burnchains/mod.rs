@@ -3,8 +3,8 @@ pub mod bitcoin_regtest_controller;
 mod replacement_pricing;
 pub mod rpc;
 
-use stacks::burnchains;
 use stacks_common::codec::Error as CodecError;
+use stackslib::burnchains;
 
 pub use self::bitcoin_regtest_controller::{make_bitcoin_indexer, BitcoinRegtestController};
 

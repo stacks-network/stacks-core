@@ -47,11 +47,11 @@ use std::time::Duration;
 
 use clarity::vm::types::QualifiedContractIdentifier;
 use clarity::vm::ContractName;
-use stacks::chainstate::burn::distribution::LATEST_BURN_DISTRIBUTION;
-use stacks::chainstate::stacks::events::BurnBlockEvent;
-use stacks::core::{StacksEpochId, STACKS_EPOCH_MAX};
-use stacks::types::chainstate::StacksPrivateKey;
-use stacks::util::secp256k1::Secp256k1PublicKey;
+use stackslib::chainstate::burn::distribution::LATEST_BURN_DISTRIBUTION;
+use stackslib::chainstate::stacks::events::BurnBlockEvent;
+use stackslib::core::{StacksEpochId, STACKS_EPOCH_MAX};
+use stackslib::types::chainstate::StacksPrivateKey;
+use stackslib::util::secp256k1::Secp256k1PublicKey;
 
 use super::{MultipleMinerTest, SbtcRegistryStub};
 use crate::tests::nakamoto_integrations::enable_epoch_4_0;

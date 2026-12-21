@@ -26,11 +26,11 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::Value;
-use stacks::net::http::{HttpRequestContents, HttpResponsePayload};
-use stacks::net::httpcore::{
+use stackslib::net::http::{HttpRequestContents, HttpResponsePayload};
+use stackslib::net::httpcore::{
     send_http_request, send_http_request_with_error_response, StacksHttpRequest,
 };
-use stacks::types::net::PeerHost;
+use stackslib::types::net::PeerHost;
 use url::Url;
 
 #[cfg(test)]
@@ -106,7 +106,7 @@ pub enum RpcError {
     NetworkIO(#[from] io::Error),
     // Stacks lib network error
     #[error("Stacks Net error: {0}")]
-    NetworkStacksLib(#[from] stacks::net::Error),
+    NetworkStacksLib(#[from] stackslib::net::Error),
     /// Represents an error returned by the RPC service itself.
     #[error("Service JSON error: {0}")]
     Service(JsonRpcError),

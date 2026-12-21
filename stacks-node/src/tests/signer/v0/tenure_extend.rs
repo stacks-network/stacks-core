@@ -20,31 +20,31 @@ use std::{env, thread};
 
 use clarity::vm::types::PrincipalData;
 use libsigner::v0::messages::{BlockResponse, RejectCode, RejectReason, SignerMessage};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::nakamoto::miner::NakamotoBlockBuilder;
-use stacks::chainstate::nakamoto::NakamotoChainState;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::miner::{
-    BlockBuilder, BlockLimitFunction, TransactionResourceBudgets,
-};
-use stacks::chainstate::stacks::{TenureChangeCause, TenureChangePayload};
-use stacks::codec::StacksMessageCodec;
-use stacks::config::DEFAULT_MAX_TENURE_BYTES;
-use stacks::core::test_util::{
-    make_contract_call, make_contract_publish, make_stacks_transfer_serialized,
-    make_tenure_change_tx,
-};
-use stacks::core::StacksEpochId;
-use stacks::net::api::postblock_proposal::TEST_VALIDATE_DELAY_DURATION_SECS;
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::util::get_epoch_time_secs;
-use stacks::util::hash::{hex_bytes, Hash160, Sha512Trunc256Sum};
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_common::bitvec::BitVec;
 use stacks_common::util::sleep_ms;
 use stacks_signer::chainstate::v1::SortitionsView;
 use stacks_signer::chainstate::ProposalEvalConfig;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::nakamoto::miner::NakamotoBlockBuilder;
+use stackslib::chainstate::nakamoto::NakamotoChainState;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::miner::{
+    BlockBuilder, BlockLimitFunction, TransactionResourceBudgets,
+};
+use stackslib::chainstate::stacks::{TenureChangeCause, TenureChangePayload};
+use stackslib::codec::StacksMessageCodec;
+use stackslib::config::DEFAULT_MAX_TENURE_BYTES;
+use stackslib::core::test_util::{
+    make_contract_call, make_contract_publish, make_stacks_transfer_serialized,
+    make_tenure_change_tx,
+};
+use stackslib::core::StacksEpochId;
+use stackslib::net::api::postblock_proposal::TEST_VALIDATE_DELAY_DURATION_SECS;
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::hash::{hex_bytes, Hash160, Sha512Trunc256Sum};
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use stdext::prelude::DurationExt;
 use tracing_subscriber::{fmt, EnvFilter};
 

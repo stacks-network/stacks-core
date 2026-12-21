@@ -92,11 +92,6 @@ use libsigner::v0::messages::{
     BlockRejection, BlockResponse, RejectReason, SignerMessage, SignerMessageTypePrefix,
 };
 use pinny::tag;
-use stacks::chainstate::stacks::StacksPrivateKey;
-use stacks::core::{StacksEpoch, StacksEpochExtension};
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::types::PublicKey;
-use stacks::util::hash::{to_hex, MerkleHashFunc, Sha512Trunc256Sum};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::StacksEpochId;
 use stacks_common::util::tests::TestFlag;
@@ -104,6 +99,11 @@ use stacks_signer::config::GlobalConfig as SignerConfig;
 use stacks_signer::runloop::{SignerResult, StateInfo};
 use stacks_signer::v0::signer_state::SUPPORTED_SIGNER_PROTOCOL_VERSION;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::stacks::StacksPrivateKey;
+use stackslib::core::{StacksEpoch, StacksEpochExtension};
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::types::PublicKey;
+use stackslib::util::hash::{to_hex, MerkleHashFunc, Sha512Trunc256Sum};
 
 use super::{agreed_protocol_version, SpawnedSignerTrait};
 use crate::tests::nakamoto_integrations::{enable_epoch_4_0, wait_for};
@@ -553,7 +553,7 @@ fn wait_for_full_acceptance(signer_pks: &[StacksPublicKey]) -> Vec<Sha512Trunc25
 /// clearing the test observer: if a block is appended around the clear, its
 /// signer responses can be dropped while its block event is kept, and the
 /// participation waits then never see those responses.
-fn wait_for_stable_tip(node_config: &stacks::config::Config) {
+fn wait_for_stable_tip(node_config: &stackslib::config::Config) {
     let tip_height = || process_chain_info(node_config).map(|info| info.stacks_tip_height);
     let deadline = std::time::Instant::now() + Duration::from_secs(180);
     loop {
@@ -574,7 +574,7 @@ fn wait_for_stable_tip(node_config: &stacks::config::Config) {
 /// proposal still being signed is not yet observed, so acceptance alone
 /// cannot show that no signer is mid-validation.
 fn wait_for_signing_to_settle(
-    node_config: &stacks::config::Config,
+    node_config: &stackslib::config::Config,
     signer_pks: &[StacksPublicKey],
 ) {
     let tip_height = || process_chain_info(node_config).map(|info| info.stacks_tip_height);
@@ -989,7 +989,7 @@ fn sbtc_publisher_key() -> StacksPrivateKey {
 /// through: `boot_to_epoch_4_with_pox5_lockups` relies on its geometry to
 /// stake outside a prepare phase. It stops at Epoch 4.0 because the 4.0.x
 /// baseline releases predate the mainnet activation of Epoch 4.1.
-fn shared_chain_config(config: &mut stacks::config::Config) {
+fn shared_chain_config(config: &mut stackslib::config::Config) {
     let publisher = tests::to_addr(&sbtc_publisher_key());
     let contract = |name: &str| {
         QualifiedContractIdentifier::new(
@@ -1071,14 +1071,14 @@ fn boot_to_shared_epoch<S: SpawnedSignerTrait>(signer_test: &SignerTest<S>) {
 /// A real node with persistent chainstate and file-backed logs. Dropping it
 /// reaps the child even when an assertion unwinds the test.
 struct ProcessNode {
-    config: stacks::config::Config,
+    config: stackslib::config::Config,
     child: Child,
     log_path: PathBuf,
 }
 
 impl ProcessNode {
     /// Start a release or PR binary against the supplied working directory.
-    fn start(binary: &Path, config: stacks::config::Config, bootstrap: &str) -> Self {
+    fn start(binary: &Path, config: stackslib::config::Config, bootstrap: &str) -> Self {
         let dir = Path::new(&config.node.working_dir);
         fs::create_dir_all(dir).unwrap();
         let config_path = dir.join("cross-version.toml");
@@ -1162,7 +1162,7 @@ impl Drop for ProcessNode {
 }
 
 /// Emit only the release-stable config surface.
-fn node_toml(c: &stacks::config::Config, bootstrap: &str) -> String {
+fn node_toml(c: &stackslib::config::Config, bootstrap: &str) -> String {
     let q = |value: &str| serde_json::to_string(value).unwrap();
     let mut text = format!(
         r#"
@@ -1290,7 +1290,7 @@ disabled = true
         text.push_str(&format!("\n[[events_observer]]\nendpoint = {}\nevents_keys = [\"*\", \"stackerdb\", \"block_proposal\"]\n", q(&observer.endpoint)));
     }
     // Check that the text parses as a node config before spawning a child.
-    stacks::config::ConfigFile::from_str(&text).unwrap();
+    stackslib::config::ConfigFile::from_str(&text).unwrap();
     text
 }
 
@@ -1572,7 +1572,7 @@ fn process_node_scenario(miner: bool, upgrade: bool, baseline_signers: bool) {
             let sortition = crate::tests::neon_integrations::get_sortition_info(&node.config);
             let tip = crate::tests::neon_integrations::get_chain_info(&node.config);
             assert_eq!(sortition.consensus_hash, tip.pox_consensus);
-            let tx = stacks::core::test_util::make_stacks_transfer_serialized(
+            let tx = stackslib::core::test_util::make_stacks_transfer_serialized(
                 &sender,
                 get_account(
                     &format!("http://{}", node.config.node.rpc_bind),
@@ -1656,8 +1656,8 @@ fn node_config_round_trips() {
     shared_chain_config(&mut config);
     config.connection_options.auth_token = Some("test-password".into());
     let text = node_toml(&config, "");
-    let file = stacks::config::ConfigFile::from_str(&text).unwrap();
-    let reloaded = stacks::config::Config::from_config_file(file, false).unwrap();
+    let file = stackslib::config::ConfigFile::from_str(&text).unwrap();
+    let reloaded = stackslib::config::Config::from_config_file(file, false).unwrap();
     assert_eq!(reloaded.node.seed, config.node.seed);
     assert_eq!(
         reloaded.burnchain.get_epoch_list(),
@@ -1678,7 +1678,7 @@ fn node_config_round_trips() {
 
 /// Wait until Bitcoin has a pending Stacks operation. Decode the OP_RETURN
 /// rather than sleeping for a guessed release miner initialization time.
-fn wait_for_bitcoin_operation(config: &stacks::config::Config, prefix: &str) {
+fn wait_for_bitcoin_operation(config: &stackslib::config::Config, prefix: &str) {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -1720,7 +1720,7 @@ fn check_process_tenure_extensions(
     node: &mut ProcessNode,
     sender: &StacksPrivateKey,
 ) {
-    use stacks::chainstate::stacks::{StacksTransaction, TenureChangeCause, TransactionPayload};
+    use stackslib::chainstate::stacks::{StacksTransaction, TenureChangeCause, TransactionPayload};
     // Restarting a signer while it is still validating a block makes it
     // re-check that block against fresh state and reject it after the rest
     // accepted it. Let signing settle before each batch of restarts.
@@ -1761,7 +1761,7 @@ fn check_process_tenure_extensions(
         .collect::<Vec<_>>()
         .join(" ");
     let source = format!("(define-map entries uint uint) (define-read-only (lookup (i uint) (total uint)) (+ total (default-to u0 (map-get? entries i)))) (define-public (read-lots) (ok (fold lookup (list {indices}) u0)))");
-    let deploy = stacks::core::test_util::make_contract_publish(
+    let deploy = stackslib::core::test_util::make_contract_publish(
         sender,
         nonce,
         // The minimum fee scales with the contract's size.
@@ -1774,7 +1774,7 @@ fn check_process_tenure_extensions(
     wait_for(60, || Ok(get_account(&origin, &address).nonce > nonce))
         .expect("Read contract must deploy");
     for offset in 1..=45 {
-        let tx = stacks::core::test_util::make_contract_call(
+        let tx = stackslib::core::test_util::make_contract_call(
             sender,
             nonce + offset,
             180,
@@ -1803,14 +1803,14 @@ fn check_process_tenure_extensions(
 /// Wait until `replica` holds the same version of every signer StackerDB slot
 /// as `source`, comparing each slot's version and data hash.
 fn wait_for_signer_stackerdb_replication(
-    source: &stacks::config::Config,
-    replica: &stacks::config::Config,
+    source: &stackslib::config::Config,
+    replica: &stackslib::config::Config,
 ) {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let slots = |config: &stacks::config::Config, contract: &QualifiedContractIdentifier| {
+    let slots = |config: &stackslib::config::Config, contract: &QualifiedContractIdentifier| {
         let url = format!(
             "http://{}/v2/stackerdb/{}/{}",
             config.node.rpc_bind, contract.issuer, contract.name
@@ -1877,8 +1877,8 @@ fn wait_for_signer_stackerdb_replication(
 
 /// A hung HTTP endpoint must not defeat the harness polling deadline.
 fn process_chain_info(
-    config: &stacks::config::Config,
-) -> Option<stacks::net::api::getinfo::RPCPeerInfoData> {
+    config: &stackslib::config::Config,
+) -> Option<stackslib::net::api::getinfo::RPCPeerInfoData> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()

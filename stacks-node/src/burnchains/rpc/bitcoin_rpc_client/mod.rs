@@ -27,17 +27,17 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use stacks::burnchains::bitcoin::address::BitcoinAddress;
-use stacks::burnchains::Txid;
-use stacks::config::Config;
-use stacks::types::chainstate::BurnchainHeaderHash;
-use stacks::types::Address;
-use stacks::util::hash::hex_bytes;
 use stacks_common::deps_common::bitcoin::blockdata::script::Script;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::Transaction;
 use stacks_common::deps_common::bitcoin::network::serialize::{
     serialize_hex, Error as bitcoin_serialize_error,
 };
+use stackslib::burnchains::bitcoin::address::BitcoinAddress;
+use stackslib::burnchains::Txid;
+use stackslib::config::Config;
+use stackslib::types::chainstate::BurnchainHeaderHash;
+use stackslib::types::Address;
+use stackslib::util::hash::hex_bytes;
 
 use crate::burnchains::rpc::rpc_transport::{RpcAuth, RpcError, RpcTransport};
 
@@ -449,7 +449,7 @@ impl BitcoinRpcClient {
         }
     }
 
-    /// Create a [`BitcoinRpcClient`] from Stacks Configuration, mainly using [`stacks::config::BurnchainConfig`]
+    /// Create a [`BitcoinRpcClient`] from Stacks Configuration, mainly using [`stackslib::config::BurnchainConfig`]
     ///
     /// # Notes
     /// `username` and `password` configuration are mandatory (`bitcoind` requires authentication for rpc calls),

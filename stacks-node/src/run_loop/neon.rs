@@ -23,26 +23,28 @@ use std::thread;
 use std::thread::JoinHandle;
 
 use libc;
-use stacks::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
-use stacks::burnchains::{Burnchain, Error as burnchain_error};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::{BlockSnapshot, ConsensusHash};
-use stacks::chainstate::coordinator::comm::{CoordinatorChannels, CoordinatorReceivers};
-use stacks::chainstate::coordinator::{
-    migrate_chainstate_dbs, ChainsCoordinator, ChainsCoordinatorConfig, CoordinatorCommunication,
-    Error as coord_error,
-};
-use stacks::chainstate::stacks::db::{ChainStateBootData, StacksChainState};
-use stacks::chainstate::stacks::miner::{signal_mining_blocked, signal_mining_ready, MinerStatus};
-use stacks::core::StacksEpochId;
-use stacks::net::atlas::{AtlasConfig, AtlasDB, Attachment};
-#[cfg(test)]
-use stacks::util::tests::TestFlag;
-use stacks::util_lib::db::Error as db_error;
 use stacks_common::deps_common::ctrlc as termination;
 use stacks_common::deps_common::ctrlc::SignalId;
 use stacks_common::types::PublicKey;
 use stacks_common::util::hash::Hash160;
+use stackslib::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
+use stackslib::burnchains::{Burnchain, Error as burnchain_error};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::{BlockSnapshot, ConsensusHash};
+use stackslib::chainstate::coordinator::comm::{CoordinatorChannels, CoordinatorReceivers};
+use stackslib::chainstate::coordinator::{
+    migrate_chainstate_dbs, ChainsCoordinator, ChainsCoordinatorConfig, CoordinatorCommunication,
+    Error as coord_error,
+};
+use stackslib::chainstate::stacks::db::{ChainStateBootData, StacksChainState};
+use stackslib::chainstate::stacks::miner::{
+    signal_mining_blocked, signal_mining_ready, MinerStatus,
+};
+use stackslib::core::StacksEpochId;
+use stackslib::net::atlas::{AtlasConfig, AtlasDB, Attachment};
+#[cfg(test)]
+use stackslib::util::tests::TestFlag;
+use stackslib::util_lib::db::Error as db_error;
 use stx_genesis::GenesisData;
 
 use crate::burnchains::Error;

@@ -34,64 +34,6 @@ use rand::{thread_rng, Rng};
 use reqwest::header::AUTHORIZATION;
 use rusqlite::{Connection, OptionalExtension};
 use serial_test::serial;
-use stacks::burnchains::{MagicBytes, Txid};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, DelegateStxOp, PreStxOp, StackStxOp, TransferStxOp,
-    VoteForAggregateKeyOp,
-};
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::coordinator::OnChainRewardSetProvider;
-use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
-use stacks::chainstate::nakamoto::miner::{MinerTenureInfoCause, NakamotoBlockBuilder};
-use stacks::chainstate::nakamoto::test_signers::TestSigners;
-use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
-use stacks::chainstate::stacks::address::{PoxAddress, StacksAddressExtensions};
-use stacks::chainstate::stacks::boot::{
-    COSTS_4_NAME, MINERS_NAME, SIGNERS_VOTING_FUNCTION_NAME, SIGNERS_VOTING_NAME,
-    SIP_031_TESTNET_ADDR,
-};
-use stacks::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
-use stacks::chainstate::stacks::miner::{
-    BlockBuilder, BlockLimitFunction, TransactionEvent, TransactionResourceBudgets,
-    TransactionResult, TransactionSuccessEvent, TEST_TX_STALL,
-};
-use stacks::chainstate::stacks::{
-    AssetInfo, FungibleConditionCode, NonfungibleConditionCode, PostConditionPrincipal,
-    SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction, StacksTransactionSigner,
-    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
-    TransactionContractCall, TransactionPayload, TransactionPostCondition,
-    TransactionPostConditionMode, TransactionPublicKeyEncoding, TransactionSmartContract,
-    TransactionSpendingCondition, TransactionVersion, MAX_BLOCK_LEN,
-};
-use stacks::config::{EventKeyType, InitialBalance};
-use stacks::core::mempool::{MemPoolWalkStrategy, MAXIMUM_MEMPOOL_TX_CHAINING};
-use stacks::core::test_util::{
-    insert_tx_in_mempool, make_big_read_count_contract, make_contract_call,
-    make_contract_publish_versioned, make_stacks_transfer_serialized,
-};
-use stacks::core::{
-    EpochList, StacksEpoch, StacksEpochId, BLOCK_LIMIT_MAINNET_10, BLOCK_LIMIT_REGTEST_20,
-    PEER_VERSION_EPOCH_1_0, PEER_VERSION_EPOCH_2_0, PEER_VERSION_EPOCH_2_05,
-    PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
-    PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
-    PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    PEER_VERSION_EPOCH_4_2, PEER_VERSION_TESTNET,
-};
-use stacks::net::api::callreadonly::CallReadOnlyRequestBody;
-use stacks::net::api::get_tenures_fork_info::TenureForkingInfo;
-use stacks::net::api::getsigner::GetSignerResponse;
-use stacks::net::api::getstackers::GetStackersResponse;
-use stacks::net::api::postblock_proposal::{
-    BlockValidateReject, BlockValidateResponse, NakamotoBlockProposal, ValidateRejectCode,
-};
-use stacks::types::chainstate::{ConsensusHash, StacksBlockId};
-use stacks::types::{MinerDiagnosticData, MiningReason};
-use stacks::util::hash::hex_bytes;
-use stacks::util_lib::boot::boot_code_id;
-use stacks::util_lib::signed_structured_data::pox4::{
-    make_pox_4_signer_key_signature, Pox4SignatureTopic,
-};
 use stacks_common::address::AddressHashMode;
 use stacks_common::bitvec::BitVec;
 use stacks_common::codec::StacksMessageCodec;
@@ -111,6 +53,64 @@ use stacks_signer::chainstate::v1::SortitionsView;
 use stacks_signer::chainstate::ProposalEvalConfig;
 use stacks_signer::signerdb::{BlockInfo, BlockState, ExtraBlockInfo, SignerDb};
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::burnchains::{MagicBytes, Txid};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, DelegateStxOp, PreStxOp, StackStxOp, TransferStxOp,
+    VoteForAggregateKeyOp,
+};
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::coordinator::OnChainRewardSetProvider;
+use stackslib::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
+use stackslib::chainstate::nakamoto::miner::{MinerTenureInfoCause, NakamotoBlockBuilder};
+use stackslib::chainstate::nakamoto::test_signers::TestSigners;
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
+use stackslib::chainstate::stacks::address::{PoxAddress, StacksAddressExtensions};
+use stackslib::chainstate::stacks::boot::{
+    COSTS_4_NAME, MINERS_NAME, SIGNERS_VOTING_FUNCTION_NAME, SIGNERS_VOTING_NAME,
+    SIP_031_TESTNET_ADDR,
+};
+use stackslib::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
+use stackslib::chainstate::stacks::miner::{
+    BlockBuilder, BlockLimitFunction, TransactionEvent, TransactionResourceBudgets,
+    TransactionResult, TransactionSuccessEvent, TEST_TX_STALL,
+};
+use stackslib::chainstate::stacks::{
+    AssetInfo, FungibleConditionCode, NonfungibleConditionCode, PostConditionPrincipal,
+    SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction, StacksTransactionSigner,
+    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
+    TransactionContractCall, TransactionPayload, TransactionPostCondition,
+    TransactionPostConditionMode, TransactionPublicKeyEncoding, TransactionSmartContract,
+    TransactionSpendingCondition, TransactionVersion, MAX_BLOCK_LEN,
+};
+use stackslib::config::{EventKeyType, InitialBalance};
+use stackslib::core::mempool::{MemPoolWalkStrategy, MAXIMUM_MEMPOOL_TX_CHAINING};
+use stackslib::core::test_util::{
+    insert_tx_in_mempool, make_big_read_count_contract, make_contract_call,
+    make_contract_publish_versioned, make_stacks_transfer_serialized,
+};
+use stackslib::core::{
+    EpochList, StacksEpoch, StacksEpochId, BLOCK_LIMIT_MAINNET_10, BLOCK_LIMIT_REGTEST_20,
+    PEER_VERSION_EPOCH_1_0, PEER_VERSION_EPOCH_2_0, PEER_VERSION_EPOCH_2_05,
+    PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
+    PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
+    PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
+    PEER_VERSION_EPOCH_4_2, PEER_VERSION_TESTNET,
+};
+use stackslib::net::api::callreadonly::CallReadOnlyRequestBody;
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
+use stackslib::net::api::getsigner::GetSignerResponse;
+use stackslib::net::api::getstackers::GetStackersResponse;
+use stackslib::net::api::postblock_proposal::{
+    BlockValidateReject, BlockValidateResponse, NakamotoBlockProposal, ValidateRejectCode,
+};
+use stackslib::types::chainstate::{ConsensusHash, StacksBlockId};
+use stackslib::types::{MinerDiagnosticData, MiningReason};
+use stackslib::util::hash::hex_bytes;
+use stackslib::util_lib::boot::boot_code_id;
+use stackslib::util_lib::signed_structured_data::pox4::{
+    make_pox_4_signer_key_signature, Pox4SignatureTopic,
+};
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
 use crate::event_dispatcher::MinedNakamotoBlockEvent;
@@ -142,9 +142,9 @@ pub static POX_DEFAULT_STACKER_BALANCE: u64 = 100_000_000_000_000;
 pub static POX_DEFAULT_STACKER_STX_AMT: u128 = 99_000_000_000_000;
 
 use clarity::vm::database::STXBalance;
-use stacks::chainstate::stacks::boot::SIP_031_NAME;
-use stacks::clarity_vm::clarity::SIP_031_INITIAL_MINT;
-use stacks::config::DEFAULT_MAX_TENURE_BYTES;
+use stackslib::chainstate::stacks::boot::SIP_031_NAME;
+use stackslib::clarity_vm::clarity::SIP_031_INITIAL_MINT;
+use stackslib::config::DEFAULT_MAX_TENURE_BYTES;
 
 use crate::clarity::vm::clarity::ClarityConnection;
 
@@ -7255,7 +7255,7 @@ fn signer_chainstate() {
                     burn_view_consensus_hash: sibling_block_header.consensus_hash.clone(),
                     previous_tenure_end: reorg_to_block.block_id(),
                     previous_tenure_blocks: 1,
-                    cause: stacks::chainstate::stacks::TenureChangeCause::BlockFound,
+                    cause: stackslib::chainstate::stacks::TenureChangeCause::BlockFound,
                     pubkey_hash: Hash160::from_node_public_key(&miner_pk),
                 }),
             },
@@ -7313,7 +7313,7 @@ fn signer_chainstate() {
                     burn_view_consensus_hash: sibling_block_header.consensus_hash.clone(),
                     previous_tenure_end: reorg_to_block.block_id(),
                     previous_tenure_blocks: 1,
-                    cause: stacks::chainstate::stacks::TenureChangeCause::BlockFound,
+                    cause: stackslib::chainstate::stacks::TenureChangeCause::BlockFound,
                     pubkey_hash: Hash160::from_node_public_key(&miner_pk),
                 }),
             },

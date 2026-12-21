@@ -16,15 +16,15 @@ use std::env;
 use std::time::Duration;
 
 use clarity::vm::types::PrincipalData;
-use stacks::core::test_util::make_stacks_transfer_serialized;
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_signer::v0::tests::{
     TEST_REJECT_ALL_BLOCK_PROPOSAL, TEST_SIGNERS_IGNORE_BLOCK_ANNOUNCEMENT,
     TEST_SIGNERS_IGNORE_BLOCK_RESPONSES, TEST_SIGNERS_IGNORE_PRE_COMMITS,
     TEST_SKIP_BLOCK_BROADCAST,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::core::test_util::make_stacks_transfer_serialized;
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use tracing_subscriber::{fmt, EnvFilter};
 
 use super::{SignerTest, *};

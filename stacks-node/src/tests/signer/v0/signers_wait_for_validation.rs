@@ -15,11 +15,11 @@
 use std::env;
 
 use libsigner::v0::messages::{BlockResponse, SignerMessage, StateMachineUpdateMinerState};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::stacks::TenureChangeCause;
-use stacks::net::api::postblock_proposal::TEST_VALIDATE_STALL;
-use stacks::types::chainstate::StacksAddress;
 use stacks_signer::signerdb::SignerDb;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::stacks::TenureChangeCause;
+use stackslib::net::api::postblock_proposal::TEST_VALIDATE_STALL;
+use stackslib::types::chainstate::StacksAddress;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};

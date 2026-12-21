@@ -16,14 +16,14 @@ use std::env;
 use std::time::Duration;
 
 use libsigner::v0::messages::RejectCode;
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::stacks::TransactionPayload;
-use stacks::net::api::postblock_proposal::ValidateRejectCode;
-use stacks::types::chainstate::StacksPublicKey;
-use stacks::util::hash::{MerkleTree, Sha512Trunc256Sum};
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
 };
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::stacks::TransactionPayload;
+use stackslib::net::api::postblock_proposal::ValidateRejectCode;
+use stackslib::types::chainstate::StacksPublicKey;
+use stackslib::util::hash::{MerkleTree, Sha512Trunc256Sum};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

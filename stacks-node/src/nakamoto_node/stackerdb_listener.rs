@@ -27,21 +27,21 @@ use libsigner::v0::messages::{
 };
 use libsigner::v0::signer_state::{GlobalStateEvaluator, SignerStateMachine};
 use libsigner::{SignerEntries, SignerEvent};
-use stacks::burnchains::{Burnchain, Txid};
-use stacks::chainstate::burn::BlockSnapshot;
-use stacks::chainstate::nakamoto::NakamotoBlockHeader;
-use stacks::chainstate::stacks::boot::{NakamotoSignerEntry, RewardSet, SIGNERS_NAME};
-use stacks::chainstate::stacks::events::StackerDBChunksEvent;
-use stacks::chainstate::stacks::Error as ChainstateError;
-use stacks::net::api::postblock_proposal::ValidateRejectCode;
-use stacks::net::stackerdb::StackerDBs;
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::types::PublicKey;
-use stacks::util::get_epoch_time_secs;
-use stacks::util::hash::{MerkleHashFunc, Sha512Trunc256Sum};
-use stacks::util::secp256k1::MessageSignature;
 #[cfg(test)]
 use stacks_common::util::tests::TestFlag;
+use stackslib::burnchains::{Burnchain, Txid};
+use stackslib::chainstate::burn::BlockSnapshot;
+use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
+use stackslib::chainstate::stacks::boot::{NakamotoSignerEntry, RewardSet, SIGNERS_NAME};
+use stackslib::chainstate::stacks::events::StackerDBChunksEvent;
+use stackslib::chainstate::stacks::Error as ChainstateError;
+use stackslib::net::api::postblock_proposal::ValidateRejectCode;
+use stackslib::net::stackerdb::StackerDBs;
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::types::PublicKey;
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::hash::{MerkleHashFunc, Sha512Trunc256Sum};
+use stackslib::util::secp256k1::MessageSignature;
 
 use super::Error as NakamotoNodeError;
 use crate::event_dispatcher::StackerDBChannel;
@@ -848,10 +848,10 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use libsigner::v0::messages::RejectReason;
-    use stacks::chainstate::nakamoto::signer_set::NakamotoSigners;
-    use stacks::codec::StacksMessageCodec;
-    use stacks::libstackerdb::StackerDBChunkData;
-    use stacks::types::chainstate::StacksPrivateKey;
+    use stackslib::chainstate::nakamoto::signer_set::NakamotoSigners;
+    use stackslib::codec::StacksMessageCodec;
+    use stackslib::libstackerdb::StackerDBChunkData;
+    use stackslib::types::chainstate::StacksPrivateKey;
 
     use super::*;
 

@@ -18,7 +18,7 @@
 
 use std::env;
 
-use stacks::chainstate::stacks::db::{
+use stackslib::chainstate::stacks::db::{
     ChainstateAccountBalance, ChainstateAccountLockup, ChainstateBNSName, ChainstateBNSNamespace,
 };
 

@@ -30,21 +30,21 @@ use std::time::Duration;
 
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
 use clarity::vm::ContractName;
-use stacks::burnchains::Txid;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::stacks::address::{PoxAddress, PoxAddressType32};
-use stacks::chainstate::stacks::boot::POX_5_NAME;
-use stacks::chainstate::stacks::sbtc::{
-    sbtc_pox5_deposit_taproot_output_key, sbtc_pox5_v2_deposit_taproot_output_key, SbtcSignerKeySet,
-};
-use stacks::core::POX_5_SBTC_DEPOSIT_MAX_FEE_SATS;
-use stacks::types::chainstate::StacksPrivateKey;
-use stacks::types::StacksEpochId;
-use stacks::util::secp256k1::Secp256k1PublicKey;
-use stacks::util_lib::boot::boot_code_id;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::Transaction as BitcoinTransaction;
 use stacks_common::util::hash::hex_bytes;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::burnchains::Txid;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::stacks::address::{PoxAddress, PoxAddressType32};
+use stackslib::chainstate::stacks::boot::POX_5_NAME;
+use stackslib::chainstate::stacks::sbtc::{
+    sbtc_pox5_deposit_taproot_output_key, sbtc_pox5_v2_deposit_taproot_output_key, SbtcSignerKeySet,
+};
+use stackslib::core::POX_5_SBTC_DEPOSIT_MAX_FEE_SATS;
+use stackslib::types::chainstate::StacksPrivateKey;
+use stackslib::types::StacksEpochId;
+use stackslib::util::secp256k1::Secp256k1PublicKey;
+use stackslib::util_lib::boot::boot_code_id;
 
 use super::{
     SbtcRegistryStub, SignerTest, SBTC_REGISTRY_STUB_SIGNATURE_THRESHOLD,

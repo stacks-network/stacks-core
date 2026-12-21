@@ -20,38 +20,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use stacks::burnchains::bitcoin::address::{
-    BitcoinAddress, LegacyBitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
-};
-use stacks::burnchains::bitcoin::indexer::{
-    BitcoinIndexer, BitcoinIndexerConfig, BitcoinIndexerRuntime,
-};
-use stacks::burnchains::bitcoin::spv::SpvClient;
-use stacks::burnchains::bitcoin::{BitcoinNetworkType, Error as btc_error};
-use stacks::burnchains::db::BurnchainDB;
-use stacks::burnchains::indexer::BurnchainIndexer;
-use stacks::burnchains::{
-    Burnchain, BurnchainParameters, Error as burnchain_error, PublicKey, Txid,
-};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, DelegateStxOp, LeaderBlockCommitOp, LeaderKeyRegisterOp, PreStxOp,
-    StackStxOp, TransferStxOp, VoteForAggregateKeyOp,
-};
-use stacks::chainstate::burn::BlockSnapshot;
-#[cfg(test)]
-use stacks::chainstate::burn::Opcodes;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-#[cfg(test)]
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::config::BurnchainConfig;
-#[cfg(test)]
-use stacks::config::{
-    OP_TX_ANY_ESTIM_SIZE, OP_TX_DELEGATE_STACKS_ESTIM_SIZE, OP_TX_PRE_STACKS_ESTIM_SIZE,
-    OP_TX_STACK_STX_ESTIM_SIZE, OP_TX_TRANSFER_STACKS_ESTIM_SIZE, OP_TX_VOTE_AGG_ESTIM_SIZE,
-};
-use stacks::core::{EpochList, StacksEpochId};
-use stacks::monitoring::{increment_btc_blocks_received_counter, increment_btc_ops_sent_counter};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::deps_common::bitcoin::blockdata::opcodes;
 use stacks_common::deps_common::bitcoin::blockdata::script::{Builder, Script};
@@ -66,6 +34,40 @@ use stacks_common::util::hash::hex_bytes;
 use stacks_common::util::hash::Hash160;
 use stacks_common::util::secp256k1::Secp256k1PublicKey;
 use stacks_common::util::sleep_ms;
+use stackslib::burnchains::bitcoin::address::{
+    BitcoinAddress, LegacyBitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
+};
+use stackslib::burnchains::bitcoin::indexer::{
+    BitcoinIndexer, BitcoinIndexerConfig, BitcoinIndexerRuntime,
+};
+use stackslib::burnchains::bitcoin::spv::SpvClient;
+use stackslib::burnchains::bitcoin::{BitcoinNetworkType, Error as btc_error};
+use stackslib::burnchains::db::BurnchainDB;
+use stackslib::burnchains::indexer::BurnchainIndexer;
+use stackslib::burnchains::{
+    Burnchain, BurnchainParameters, Error as burnchain_error, PublicKey, Txid,
+};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, DelegateStxOp, LeaderBlockCommitOp, LeaderKeyRegisterOp, PreStxOp,
+    StackStxOp, TransferStxOp, VoteForAggregateKeyOp,
+};
+use stackslib::chainstate::burn::BlockSnapshot;
+#[cfg(test)]
+use stackslib::chainstate::burn::Opcodes;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+#[cfg(test)]
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::config::BurnchainConfig;
+#[cfg(test)]
+use stackslib::config::{
+    OP_TX_ANY_ESTIM_SIZE, OP_TX_DELEGATE_STACKS_ESTIM_SIZE, OP_TX_PRE_STACKS_ESTIM_SIZE,
+    OP_TX_STACK_STX_ESTIM_SIZE, OP_TX_TRANSFER_STACKS_ESTIM_SIZE, OP_TX_VOTE_AGG_ESTIM_SIZE,
+};
+use stackslib::core::{EpochList, StacksEpochId};
+use stackslib::monitoring::{
+    increment_btc_blocks_received_counter, increment_btc_ops_sent_counter,
+};
 
 use super::super::operations::BurnchainOpSigner;
 use super::super::Config;
@@ -3199,12 +3201,12 @@ mod tests {
     use std::io::Write;
     use std::panic::{self, AssertUnwindSafe};
 
-    use stacks::burnchains::BurnchainSigner;
-    use stacks::config::DEFAULT_SATS_PER_VB;
     use stacks_common::deps_common::bitcoin::blockdata::script::Builder;
     use stacks_common::types::chainstate::{BlockHeaderHash, StacksAddress, VRFSeed};
     use stacks_common::util::hash::to_hex;
     use stacks_common::util::secp256k1::Secp256k1PrivateKey;
+    use stackslib::burnchains::BurnchainSigner;
+    use stackslib::config::DEFAULT_SATS_PER_VB;
 
     use super::*;
     use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
@@ -3218,9 +3220,9 @@ mod tests {
     mod utils {
         use std::net::TcpListener;
 
-        use stacks::burnchains::MagicBytes;
-        use stacks::chainstate::burn::ConsensusHash;
-        use stacks::util::vrf::{VRFPrivateKey, VRFPublicKey};
+        use stackslib::burnchains::MagicBytes;
+        use stackslib::chainstate::burn::ConsensusHash;
+        use stackslib::util::vrf::{VRFPrivateKey, VRFPublicKey};
 
         use super::*;
         use crate::burnchains::bitcoin::core_controller::BURNCHAIN_CONFIG_PEER_PORT_DISABLED;

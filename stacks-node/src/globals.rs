@@ -4,18 +4,18 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use stacks::burnchains::Txid;
-use stacks::chainstate::burn::operations::LeaderKeyRegisterOp;
-use stacks::chainstate::burn::BlockSnapshot;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::stacks::db::unconfirmed::UnconfirmedTxMap;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::miner::MinerStatus;
-use stacks::config::{BurnchainConfig, MinerConfig};
-use stacks::net::NetworkResult;
 use stacks_common::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, ConsensusHash, StacksBlockId,
 };
+use stackslib::burnchains::Txid;
+use stackslib::chainstate::burn::operations::LeaderKeyRegisterOp;
+use stackslib::chainstate::burn::BlockSnapshot;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::stacks::db::unconfirmed::UnconfirmedTxMap;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::miner::MinerStatus;
+use stackslib::config::{BurnchainConfig, MinerConfig};
+use stackslib::net::NetworkResult;
 
 use crate::neon::Counters;
 use crate::neon_node::LeaderKeyRegistrationState;
