@@ -1,0 +1,1 @@
+Added property tests for p2p message framing: however a peer splits its bytes across reads, a connection delivers the same messages, and garbage, impossible payload lengths, bad signatures and message floods are rejected without panicking.
