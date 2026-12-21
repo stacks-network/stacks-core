@@ -435,10 +435,6 @@ impl BitcoinAddress {
         addrtype: LegacyBitcoinAddressType,
         bytes: &[u8],
     ) -> Result<BitcoinAddress, Error> {
-        if bytes.len() != 20 {
-            return Err(Error::InvalidByteSequence);
-        }
-
         let my_bytes: &[u8; 20] = bytes.try_into().map_err(|_| Error::InvalidByteSequence)?;
 
         Ok(BitcoinAddress::Legacy(LegacyBitcoinAddress {
@@ -453,10 +449,6 @@ impl BitcoinAddress {
         network_id: BitcoinNetworkType,
         bytes: &[u8],
     ) -> Result<BitcoinAddress, Error> {
-        if bytes.len() != 20 {
-            return Err(Error::InvalidByteSequence);
-        }
-
         let my_bytes: &[u8; 20] = bytes.try_into().map_err(|_| Error::InvalidByteSequence)?;
 
         Ok(BitcoinAddress::Segwit(SegwitBitcoinAddress::P2WPKH(
