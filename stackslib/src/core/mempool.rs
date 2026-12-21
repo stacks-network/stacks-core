@@ -2704,20 +2704,23 @@ impl MemPoolDB {
         // The costs are read and written in the same transaction, so that no other writer can
         // change them in between.
         let mempool_tx = self.tx_begin()?;
-        for (txid, measured_cost) in txs.iter() {
-            let recorded: Option<Option<ExecutionCost>> = mempool_tx
-                .tx
-                .query_row(select_sql, params![txid], |row| row.get(0))
-                .optional()?;
-            let Some(recorded) = recorded else {
-                continue;
-            };
-            let highest = match recorded.clone() {
-                Some(recorded) => ExecutionCost::max_cost(recorded, measured_cost.clone()),
-                None => measured_cost.clone(),
-            };
-            if recorded.as_ref() != Some(&highest) {
-                mempool_tx.tx.execute(update_sql, params![highest, txid])?;
+        {
+            let mut select_stmt = mempool_tx.tx.prepare(select_sql)?;
+            let mut update_stmt = mempool_tx.tx.prepare(update_sql)?;
+            for (txid, measured_cost) in txs.iter() {
+                let recorded: Option<Option<ExecutionCost>> = select_stmt
+                    .query_row(params![txid], |row| row.get(0))
+                    .optional()?;
+                let Some(recorded) = recorded else {
+                    continue;
+                };
+                let highest = match recorded.clone() {
+                    Some(recorded) => ExecutionCost::max_cost(recorded, measured_cost.clone()),
+                    None => measured_cost.clone(),
+                };
+                if recorded.as_ref() != Some(&highest) {
+                    update_stmt.execute(params![highest, txid])?;
+                }
             }
         }
         mempool_tx.commit()?;
