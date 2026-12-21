@@ -75,6 +75,8 @@
 
 (define-constant MAX_BIPS u10000)
 
+(define-constant VERSION u2)
+
 ;; The deployer is the first admin.
 (define-map admins
     principal
@@ -978,6 +980,13 @@
 
 (define-read-only (is-allowlisted (staker principal))
     (default-to false (map-get? allowlist staker))
+)
+
+;; Returns the signer manager version of this contract.
+;; Note that this should not be trusted as a guarantee -
+;; for that, clients should compare the hash of the contract.
+(define-read-only (get-version)
+    VERSION
 )
 
 ;; Fetch SIP-016 metadata regarding this signer manager
