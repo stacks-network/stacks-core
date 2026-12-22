@@ -19,14 +19,6 @@ use std::sync::mpsc::Sender;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
-use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-use blockstack_lib::chainstate::stacks::boot::RewardSet;
-use blockstack_lib::chainstate::stacks::Error as ChainstateError;
-use blockstack_lib::net::api::postblock_proposal::{
-    BlockValidateOk, BlockValidateReject, BlockValidateResponse, ValidateRejectCode,
-    TOO_MANY_REQUESTS_STATUS,
-};
-use blockstack_lib::util_lib::db::Error as DBError;
 use clarity::types::chainstate::{StacksBlockId, StacksPrivateKey};
 use clarity::types::{PrivateKey, StacksEpochId};
 use clarity::util::hash::{MerkleHashFunc, Sha512Trunc256Sum};
@@ -45,6 +37,14 @@ use stacks_common::types::chainstate::{ConsensusHash, StacksAddress, StacksPubli
 use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::secp256k1::MessageSignature;
 use stacks_common::{debug, error, info, warn};
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+use stackslib::chainstate::stacks::boot::RewardSet;
+use stackslib::chainstate::stacks::Error as ChainstateError;
+use stackslib::net::api::postblock_proposal::{
+    BlockValidateOk, BlockValidateReject, BlockValidateResponse, ValidateRejectCode,
+    TOO_MANY_REQUESTS_STATUS,
+};
+use stackslib::util_lib::db::Error as DBError;
 
 use super::pre_commit::PreCommitThrottle;
 use super::signer_state::LocalStateMachine;
@@ -4547,7 +4547,7 @@ mod reject_reason_tests {
 
 #[cfg(test)]
 mod pushed_block_signatures_tests {
-    use blockstack_lib::chainstate::stacks::boot::NakamotoSignerEntry;
+    use stackslib::chainstate::stacks::boot::NakamotoSignerEntry;
 
     use super::*;
 

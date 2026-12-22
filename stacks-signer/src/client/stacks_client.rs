@@ -15,24 +15,6 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::collections::{HashMap, VecDeque};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::boot::{NakamotoSignerEntry, SIGNERS_NAME};
-use blockstack_lib::chainstate::stacks::TransactionVersion;
-use blockstack_lib::net::api::callreadonly::CallReadOnlyResponse;
-use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-use blockstack_lib::net::api::get_tenures_fork_info::{
-    TenureForkingInfo, RPC_TENURE_FORKING_INFO_PATH,
-};
-use blockstack_lib::net::api::getaccount::AccountEntryResponse;
-use blockstack_lib::net::api::getblockview::BlockViewInfo;
-use blockstack_lib::net::api::getpoxinfo::RPCPoxInfoData;
-use blockstack_lib::net::api::getsortition::{SortitionInfo, RPC_SORTITION_INFO_PATH};
-use blockstack_lib::net::api::getstackers::GetStackersResponse;
-use blockstack_lib::net::api::getstackersetcalculationblock::GetStackerSetCalculationBlockResponse;
-use blockstack_lib::net::api::postblock::StacksBlockAcceptedData;
-use blockstack_lib::net::api::postblock_proposal::NakamotoBlockProposal;
-use blockstack_lib::net::api::postblock_v3;
-use blockstack_lib::util_lib::boot::boot_code_id;
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
 use clarity::vm::{ClarityName, ContractName, Value as ClarityValue};
 use libsigner::v0::messages::PeerInfo;
@@ -47,6 +29,22 @@ use stacks_common::types::chainstate::{
 };
 use stacks_common::types::StacksEpochId;
 use stacks_common::{debug, warn};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::boot::{NakamotoSignerEntry, SIGNERS_NAME};
+use stackslib::chainstate::stacks::TransactionVersion;
+use stackslib::net::api::callreadonly::CallReadOnlyResponse;
+use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+use stackslib::net::api::get_tenures_fork_info::{TenureForkingInfo, RPC_TENURE_FORKING_INFO_PATH};
+use stackslib::net::api::getaccount::AccountEntryResponse;
+use stackslib::net::api::getblockview::BlockViewInfo;
+use stackslib::net::api::getpoxinfo::RPCPoxInfoData;
+use stackslib::net::api::getsortition::{SortitionInfo, RPC_SORTITION_INFO_PATH};
+use stackslib::net::api::getstackers::GetStackersResponse;
+use stackslib::net::api::getstackersetcalculationblock::GetStackerSetCalculationBlockResponse;
+use stackslib::net::api::postblock::StacksBlockAcceptedData;
+use stackslib::net::api::postblock_proposal::NakamotoBlockProposal;
+use stackslib::net::api::postblock_v3;
+use stackslib::util_lib::boot::boot_code_id;
 
 use super::SignerSlotID;
 use crate::client::{retry_with_exponential_backoff, ClientError, RetryError};
@@ -864,13 +862,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::thread::spawn;
 
-    use blockstack_lib::burnchains::Address;
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
-    use blockstack_lib::chainstate::stacks::address::PoxAddress;
-    use blockstack_lib::chainstate::stacks::boot::{
-        NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetV0,
-    };
-    use blockstack_lib::chainstate::stacks::db::StacksBlockHeaderTypes;
     use clarity::types::chainstate::{StacksBlockId, TrieHash};
     use clarity::util::hash::Sha512Trunc256Sum;
     use clarity::util::secp256k1::MessageSignature;
@@ -883,6 +874,13 @@ mod tests {
     use stacks_common::bitvec::BitVec;
     use stacks_common::consts::SIGNER_SLOTS_PER_USER;
     use stacks_common::types::chainstate::BlockHeaderHash;
+    use stackslib::burnchains::Address;
+    use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
+    use stackslib::chainstate::stacks::address::PoxAddress;
+    use stackslib::chainstate::stacks::boot::{
+        NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetV0,
+    };
+    use stackslib::chainstate::stacks::db::StacksBlockHeaderTypes;
 
     use super::*;
     use crate::client::tests::{

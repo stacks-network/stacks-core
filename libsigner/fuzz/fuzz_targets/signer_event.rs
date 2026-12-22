@@ -20,8 +20,8 @@
 
 #![no_main]
 
-use blockstack_lib::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
-use blockstack_lib::net::api::postblock_proposal::BlockValidateResponse;
+use stackslib::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
+use stackslib::net::api::postblock_proposal::BlockValidateResponse;
 use libfuzzer_sys::fuzz_target;
 use libsigner::v0::messages::SignerMessage;
 use libsigner::{EventError, SignerEvent, StacksBlockEvent};

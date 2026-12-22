@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blockstack_lib::chainstate::stacks::boot::NakamotoSignerEntry;
 use stacks_common::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::chainstate::stacks::boot::NakamotoSignerEntry;
 
 /// A reward set parsed into relevant structures
 #[derive(Debug, Clone, PartialEq)]

@@ -19,17 +19,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-use blockstack_lib::chainstate::stacks::db::StacksBlockHeaderTypes;
-use blockstack_lib::chainstate::stacks::{
-    CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
-    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
-    TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
-    TransactionSpendingCondition, TransactionVersion,
-};
-use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-use blockstack_lib::net::api::get_tenures_fork_info::TenureForkingInfo;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
 use clarity::types::chainstate::{BurnchainHeaderHash, SortitionId};
 use clarity::util::vrf::VRFProof;
 use libsigner::v0::messages::RejectReason;
@@ -43,6 +32,17 @@ use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::hash::{Hash160, Sha512Trunc256Sum};
 use stacks_common::util::secp256k1::MessageSignature;
 use stacks_common::{function_name, info};
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+use stackslib::chainstate::stacks::db::StacksBlockHeaderTypes;
+use stackslib::chainstate::stacks::{
+    CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
+    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
+    TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
+    TransactionSpendingCondition, TransactionVersion,
+};
+use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
+use stackslib::net::api::getsortition::SortitionInfo;
 
 use crate::chainstate::tests::make_parent_header_meta;
 use crate::chainstate::v1::{SortitionMinerStatus, SortitionState, SortitionsView};

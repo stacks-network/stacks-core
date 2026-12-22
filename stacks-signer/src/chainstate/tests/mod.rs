@@ -13,9 +13,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
 use stacks_common::util::secp256k1::{MessageSignature, Secp256k1PrivateKey};
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
 
 /// Tests for chainstate v1 implementation
 mod v1;
