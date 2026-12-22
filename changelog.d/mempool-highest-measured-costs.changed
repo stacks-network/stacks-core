@@ -1,0 +1,1 @@
+Miners now record the highest execution costs they measured when running a mempool transaction, whether or not it was then included in a block, in the mempool database (schema version 9). The recorded costs are not used yet. Older binaries cannot open a migrated mempool database.
