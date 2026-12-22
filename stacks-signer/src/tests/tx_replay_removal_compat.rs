@@ -18,12 +18,6 @@
 //! These tests pin the compatibility surfaces that the tx-replay removal must **not**
 //! disturb as a first phase.
 
-use blockstack_lib::chainstate::stacks::{
-    StacksTransaction, TokenTransferMemo, TransactionAnchorMode, TransactionAuth,
-    TransactionContractCall, TransactionPayload, TransactionPostConditionMode, TransactionVersion,
-};
-use blockstack_lib::net::api::get_tenures_fork_info::TenureForkingInfo;
-use blockstack_lib::net::api::postblock_proposal::{BlockValidateOk, ValidateRejectCode};
 use clarity::codec::StacksMessageCodec;
 use clarity::types::chainstate::{
     BurnchainHeaderHash, ConsensusHash, SortitionId, StacksAddress, StacksPrivateKey,
@@ -32,6 +26,12 @@ use clarity::vm::types::{PrincipalData, TupleData};
 use clarity::vm::{ClarityName, ContractName, Value};
 use libsigner::v0::messages::{SignerMessage, SignerMessageTypePrefix, StateMachineUpdate};
 use serde_json::json;
+use stackslib::chainstate::stacks::{
+    StacksTransaction, TokenTransferMemo, TransactionAnchorMode, TransactionAuth,
+    TransactionContractCall, TransactionPayload, TransactionPostConditionMode, TransactionVersion,
+};
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
+use stackslib::net::api::postblock_proposal::{BlockValidateOk, ValidateRejectCode};
 
 /// Byte layout of a `StateMachineUpdate` carrying a `V2` content payload with an
 /// `ActiveMiner`, assembled **by hand** rather than through the Rust types.

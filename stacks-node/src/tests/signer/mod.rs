@@ -35,23 +35,6 @@ use libsigner::v0::messages::{
 use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState};
 use libsigner::{BlockProposal, SignerEntries, SignerEventTrait};
 use serde::{Deserialize, Serialize};
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::nakamoto::signer_set::NakamotoSigners;
-use stacks::chainstate::nakamoto::NakamotoBlock;
-use stacks::chainstate::stacks::boot::{NakamotoSignerEntry, SIGNERS_NAME};
-use stacks::chainstate::stacks::StacksPrivateKey;
-use stacks::config::{Config as NeonConfig, EventKeyType, EventObserverConfig, InitialBalance};
-use stacks::core::test_util::{
-    make_contract_call, make_contract_publish, make_stacks_transfer_serialized,
-};
-use stacks::net::api::postblock_proposal::{
-    BlockValidateOk, BlockValidateReject, BlockValidateResponse,
-};
-use stacks::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId, StacksPublicKey};
-use stacks::types::PrivateKey;
-use stacks::util::get_epoch_time_secs;
-use stacks::util::hash::MerkleHashFunc;
-use stacks::util::secp256k1::{MessageSignature, Secp256k1PublicKey};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::consts::SIGNER_SLOTS_PER_USER;
 use stacks_common::types::StacksEpochId;
@@ -63,6 +46,23 @@ use stacks_signer::signerdb::SignerDb;
 use stacks_signer::v0::signer_state::LocalStateMachine;
 use stacks_signer::v0::tests::TEST_PIN_SUPPORTED_SIGNER_PROTOCOL_VERSION;
 use stacks_signer::{Signer, SpawnedSigner};
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::nakamoto::signer_set::NakamotoSigners;
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::boot::{NakamotoSignerEntry, SIGNERS_NAME};
+use stackslib::chainstate::stacks::StacksPrivateKey;
+use stackslib::config::{Config as NeonConfig, EventKeyType, EventObserverConfig, InitialBalance};
+use stackslib::core::test_util::{
+    make_contract_call, make_contract_publish, make_stacks_transfer_serialized,
+};
+use stackslib::net::api::postblock_proposal::{
+    BlockValidateOk, BlockValidateReject, BlockValidateResponse,
+};
+use stackslib::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId, StacksPublicKey};
+use stackslib::types::PrivateKey;
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::hash::MerkleHashFunc;
+use stackslib::util::secp256k1::{MessageSignature, Secp256k1PublicKey};
 
 use super::nakamoto_integrations::{
     check_nakamoto_empty_block_heuristics, next_block_and, wait_for,

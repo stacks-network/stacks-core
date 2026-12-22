@@ -160,50 +160,6 @@ use libsigner::v0::messages::{
     MessageSlotID, MinerSlotID, MockBlock, MockProposal, MockSignature, PeerInfo, SignerMessage,
 };
 use libsigner::{SignerSession, StackerDBSession};
-use stacks::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
-use stacks::burnchains::db::BurnchainHeaderReader;
-use stacks::burnchains::{Burnchain, BurnchainSigner, PoxConstants, Txid};
-use stacks::chainstate::burn::db::sortdb::{SortitionDB, SortitionHandleConn};
-use stacks::chainstate::burn::operations::leader_block_commit::{
-    RewardSetInfo, BURN_BLOCK_MINED_AT_MODULUS,
-};
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, LeaderBlockCommitOp, LeaderKeyRegisterOp,
-};
-use stacks::chainstate::burn::{BlockSnapshot, ConsensusHash};
-use stacks::chainstate::coordinator::{get_next_recipients, OnChainRewardSetProvider};
-use stacks::chainstate::nakamoto::NakamotoChainState;
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::boot::MINERS_NAME;
-use stacks::chainstate::stacks::db::blocks::StagingBlock;
-use stacks::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo, MINER_REWARD_MATURITY};
-use stacks::chainstate::stacks::miner::{
-    signal_mining_blocked, signal_mining_ready, AssembledAnchorBlock, BlockBuilderSettings,
-    StacksMicroblockBuilder,
-};
-use stacks::chainstate::stacks::{
-    CoinbasePayload, Error as ChainstateError, StacksBlock, StacksBlockBuilder, StacksBlockHeader,
-    StacksMicroblock, StacksPublicKey, StacksTransaction, StacksTransactionSigner,
-    TransactionAnchorMode, TransactionPayload, TransactionVersion,
-};
-use stacks::config::chain_data::MinerStats;
-use stacks::config::NodeConfig;
-use stacks::core::mempool::MemPoolDB;
-use stacks::core::{EpochList, FIRST_BURNCHAIN_CONSENSUS_HASH, STACKS_EPOCH_3_0_MARKER};
-use stacks::cost_estimates::metrics::{CostMetric, UnitMetric};
-use stacks::cost_estimates::{CostEstimator, FeeEstimator, UnitEstimator};
-use stacks::monitoring::{increment_stx_blocks_mined_counter, update_active_miners_count_gauge};
-use stacks::net::atlas::{AtlasConfig, AtlasDB};
-use stacks::net::db::{LocalPeer, PeerDB};
-use stacks::net::dns::{DNSClient, DNSResolver};
-use stacks::net::p2p::PeerNetwork;
-use stacks::net::relay::Relayer;
-use stacks::net::stackerdb::{StackerDBConfig, StackerDBSync, StackerDBs, MINER_SLOT_COUNT};
-use stacks::net::{
-    Error as NetError, NetworkResult, PeerNetworkComms, RPCHandlerArgs, ServiceFlags,
-};
-use stacks::util_lib::strings::{UrlString, VecDisplay};
-use stacks::{monitoring, version_string};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, SortitionId, StacksAddress, StacksBlockId, TrieHash,
@@ -215,6 +171,52 @@ use stacks_common::util::hash::{to_hex, Hash160, Sha256Sum};
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
 use stacks_common::util::vrf::{VRFProof, VRFPublicKey};
 use stacks_common::util::{get_epoch_time_ms, get_epoch_time_secs};
+use stackslib::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
+use stackslib::burnchains::db::BurnchainHeaderReader;
+use stackslib::burnchains::{Burnchain, BurnchainSigner, PoxConstants, Txid};
+use stackslib::chainstate::burn::db::sortdb::{SortitionDB, SortitionHandleConn};
+use stackslib::chainstate::burn::operations::leader_block_commit::{
+    RewardSetInfo, BURN_BLOCK_MINED_AT_MODULUS,
+};
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, LeaderBlockCommitOp, LeaderKeyRegisterOp,
+};
+use stackslib::chainstate::burn::{BlockSnapshot, ConsensusHash};
+use stackslib::chainstate::coordinator::{get_next_recipients, OnChainRewardSetProvider};
+use stackslib::chainstate::nakamoto::NakamotoChainState;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::boot::MINERS_NAME;
+use stackslib::chainstate::stacks::db::blocks::StagingBlock;
+use stackslib::chainstate::stacks::db::{
+    StacksChainState, StacksHeaderInfo, MINER_REWARD_MATURITY,
+};
+use stackslib::chainstate::stacks::miner::{
+    signal_mining_blocked, signal_mining_ready, AssembledAnchorBlock, BlockBuilderSettings,
+    StacksMicroblockBuilder,
+};
+use stackslib::chainstate::stacks::{
+    CoinbasePayload, Error as ChainstateError, StacksBlock, StacksBlockBuilder, StacksBlockHeader,
+    StacksMicroblock, StacksPublicKey, StacksTransaction, StacksTransactionSigner,
+    TransactionAnchorMode, TransactionPayload, TransactionVersion,
+};
+use stackslib::config::chain_data::MinerStats;
+use stackslib::config::NodeConfig;
+use stackslib::core::mempool::MemPoolDB;
+use stackslib::core::{EpochList, FIRST_BURNCHAIN_CONSENSUS_HASH, STACKS_EPOCH_3_0_MARKER};
+use stackslib::cost_estimates::metrics::{CostMetric, UnitMetric};
+use stackslib::cost_estimates::{CostEstimator, FeeEstimator, UnitEstimator};
+use stackslib::monitoring::{increment_stx_blocks_mined_counter, update_active_miners_count_gauge};
+use stackslib::net::atlas::{AtlasConfig, AtlasDB};
+use stackslib::net::db::{LocalPeer, PeerDB};
+use stackslib::net::dns::{DNSClient, DNSResolver};
+use stackslib::net::p2p::PeerNetwork;
+use stackslib::net::relay::Relayer;
+use stackslib::net::stackerdb::{StackerDBConfig, StackerDBSync, StackerDBs, MINER_SLOT_COUNT};
+use stackslib::net::{
+    Error as NetError, NetworkResult, PeerNetworkComms, RPCHandlerArgs, ServiceFlags,
+};
+use stackslib::util_lib::strings::{UrlString, VecDisplay};
+use stackslib::{monitoring, version_string};
 
 use super::{Config, EventDispatcher, Keychain};
 use crate::burnchains::bitcoin_regtest_controller::{

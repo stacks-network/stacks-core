@@ -209,21 +209,22 @@ fn generate_rustdoc_json(package: &str) -> Result<serde_json::Value> {
         }
     }
 
-    // Map package names to their library names if different
-    // For most packages, the library name is the same as package name with hyphens replaced by underscores
-    // But some packages have custom library names defined in Cargo.toml
-    // NOTE: This mapping must be updated if new packages with different library names are processed
-    let lib_name = match package {
-        "stackslib" => "blockstack_lib".to_string(),
-        _ => package.replace('-', "_"),
-    };
-
     // Read the generated JSON file - rustdoc generates it based on library name
+    let lib_name = library_name(package);
     let json_file_path = format!("{rustdoc_target_dir}/doc/{lib_name}.json");
     let json_content = std::fs::read_to_string(json_file_path)
         .context("Failed to read generated rustdoc JSON file")?;
 
     serde_json::from_str(&json_content).context("Failed to parse rustdoc JSON output")
+}
+
+/// Maps a package name to its library name, which names the rustdoc JSON file.
+///
+/// The library name is the package name with hyphens replaced by underscores.
+/// NOTE: a package that sets a custom `[lib] name` in its Cargo.toml needs a
+/// special case here.
+fn library_name(package: &str) -> String {
+    package.replace('-', "_")
 }
 
 fn extract_config_docs_from_rustdoc(
@@ -1709,30 +1710,14 @@ and includes various formatting.
 
     #[test]
     fn test_package_to_library_name_mapping() {
-        // Test the logic inside generate_rustdoc_json for mapping package names to library names
-        // We can't easily test generate_rustdoc_json directly since it runs external commands,
-        // but we can test the mapping logic
-
-        // Test the special case for stackslib
-        let lib_name = match "stackslib" {
-            "stackslib" => "blockstack_lib".to_string(),
-            pkg => pkg.replace('-', "_"),
-        };
-        assert_eq!(lib_name, "blockstack_lib");
-
-        // Test normal package names with hyphens
-        let lib_name = match "config-docs-generator" {
-            "stackslib" => "blockstack_lib".to_string(),
-            pkg => pkg.replace('-', "_"),
-        };
-        assert_eq!(lib_name, "config_docs_generator");
-
-        // Test package name without hyphens
-        let lib_name = match "normalpackage" {
-            "stackslib" => "blockstack_lib".to_string(),
-            pkg => pkg.replace('-', "_"),
-        };
-        assert_eq!(lib_name, "normalpackage");
+        // generate_rustdoc_json runs external commands, so test the mapping it uses
+        assert_eq!(library_name("stackslib"), "stackslib");
+        assert_eq!(library_name("stacks-common"), "stacks_common");
+        assert_eq!(
+            library_name("config-docs-generator"),
+            "config_docs_generator"
+        );
+        assert_eq!(library_name("normalpackage"), "normalpackage");
     }
 
     #[test]

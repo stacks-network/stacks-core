@@ -28,32 +28,34 @@ use clarity::vm::costs::ExecutionCost;
 use clarity::vm::events::{FTEventType, NFTEventType, STXEventType};
 use clarity::vm::types::{AssetIdentifier, QualifiedContractIdentifier};
 use serde_json::json;
-use stacks::burnchains::{PoxConstants, Txid};
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::coordinator::{BlockEventDispatcher, PoxTransactionReward};
-use stacks::chainstate::nakamoto::NakamotoBlock;
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::boot::RewardSetData;
-use stacks::chainstate::stacks::db::accounts::MinerReward;
-use stacks::chainstate::stacks::db::unconfirmed::ProcessedUnconfirmedState;
-use stacks::chainstate::stacks::db::{MinerRewardInfo, StacksHeaderInfo};
-use stacks::chainstate::stacks::events::{
-    StackerDBChunksEvent, StacksBlockEventData, StacksTransactionEvent, StacksTransactionReceipt,
-};
-use stacks::chainstate::stacks::miner::TransactionEvent;
-use stacks::chainstate::stacks::{StacksBlock, StacksMicroblock, StacksTransaction};
-use stacks::config::{Config, EventKeyType, EventObserverConfig};
-use stacks::core::mempool::{MemPoolDropReason, MemPoolEventDispatcher, ProposalCallbackReceiver};
-use stacks::libstackerdb::StackerDBChunkData;
-use stacks::net::api::postblock_proposal::{
-    BlockValidateOk, BlockValidateReject, BlockValidateResponse,
-};
-use stacks::net::atlas::{Attachment, AttachmentInstance};
-use stacks::net::stackerdb::StackerDBEventDispatcher;
-#[cfg(any(test, feature = "testing"))]
-use stacks::util::tests::TestFlag;
 use stacks_common::bitvec::BitVec;
 use stacks_common::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, StacksBlockId};
+use stackslib::burnchains::{PoxConstants, Txid};
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::coordinator::{BlockEventDispatcher, PoxTransactionReward};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::boot::RewardSetData;
+use stackslib::chainstate::stacks::db::accounts::MinerReward;
+use stackslib::chainstate::stacks::db::unconfirmed::ProcessedUnconfirmedState;
+use stackslib::chainstate::stacks::db::{MinerRewardInfo, StacksHeaderInfo};
+use stackslib::chainstate::stacks::events::{
+    StackerDBChunksEvent, StacksBlockEventData, StacksTransactionEvent, StacksTransactionReceipt,
+};
+use stackslib::chainstate::stacks::miner::TransactionEvent;
+use stackslib::chainstate::stacks::{StacksBlock, StacksMicroblock, StacksTransaction};
+use stackslib::config::{Config, EventKeyType, EventObserverConfig};
+use stackslib::core::mempool::{
+    MemPoolDropReason, MemPoolEventDispatcher, ProposalCallbackReceiver,
+};
+use stackslib::libstackerdb::StackerDBChunkData;
+use stackslib::net::api::postblock_proposal::{
+    BlockValidateOk, BlockValidateReject, BlockValidateResponse,
+};
+use stackslib::net::atlas::{Attachment, AttachmentInstance};
+use stackslib::net::stackerdb::StackerDBEventDispatcher;
+#[cfg(any(test, feature = "testing"))]
+use stackslib::util::tests::TestFlag;
 use url::Url;
 
 mod db;
@@ -87,7 +89,7 @@ enum EventDispatcherError {
     #[error("HTTP error: {0}")]
     Http(#[from] std::io::Error),
     #[error("Database error: {0}")]
-    Db(#[from] stacks::util_lib::db::Error),
+    Db(#[from] stackslib::util_lib::db::Error),
     #[error("Channel receive error: {0}")]
     Recv(#[from] std::sync::mpsc::RecvError),
     #[error("Channel send error: {0}")]

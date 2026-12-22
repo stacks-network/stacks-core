@@ -19,25 +19,25 @@ use std::{env, thread};
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::types::PrincipalData;
 use clarity::vm::ContractName;
-use stacks::burnchains::{Burnchain, Txid};
-use stacks::chainstate::burn::operations::leader_block_commit::BURN_BLOCK_MINED_AT_MODULUS;
-use stacks::chainstate::burn::operations::{BlockstackOperationType, LeaderBlockCommitOp};
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::{
-    StacksBlockHeader, StacksPrivateKey, StacksTransaction, TransactionPayload,
-};
-use stacks::config::{EventKeyType, InitialBalance};
-use stacks::core::test_util::{
-    make_contract_call, make_contract_call_mblock_only, make_contract_publish, to_addr,
-};
-use stacks::core::{
-    self, EpochList, StacksEpoch, StacksEpochId, PEER_VERSION_EPOCH_1_0, PEER_VERSION_EPOCH_2_0,
-    PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1, STACKS_EPOCH_MAX,
-};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, VRFSeed};
 use stacks_common::util::hash::hex_bytes;
+use stackslib::burnchains::{Burnchain, Txid};
+use stackslib::chainstate::burn::operations::leader_block_commit::BURN_BLOCK_MINED_AT_MODULUS;
+use stackslib::chainstate::burn::operations::{BlockstackOperationType, LeaderBlockCommitOp};
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::{
+    StacksBlockHeader, StacksPrivateKey, StacksTransaction, TransactionPayload,
+};
+use stackslib::config::{EventKeyType, InitialBalance};
+use stackslib::core::test_util::{
+    make_contract_call, make_contract_call_mblock_only, make_contract_publish, to_addr,
+};
+use stackslib::core::{
+    self, EpochList, StacksEpoch, StacksEpochId, PEER_VERSION_EPOCH_1_0, PEER_VERSION_EPOCH_2_0,
+    PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1, STACKS_EPOCH_MAX,
+};
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
 use crate::tests::neon_integrations::*;

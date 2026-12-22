@@ -20,7 +20,7 @@ extern crate serde_derive;
 extern crate stacks_common;
 
 extern crate clarity;
-extern crate stacks;
+extern crate stackslib;
 
 #[allow(unused_imports)]
 #[macro_use(o, slog_log, slog_trace, slog_debug, slog_info, slog_warn, slog_error)]
@@ -47,16 +47,16 @@ use std::{env, panic, process};
 
 use backtrace::Backtrace;
 use pico_args::Arguments;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::leader_block_commit::RewardSetInfo;
-use stacks::chainstate::coordinator::{get_next_recipients, OnChainRewardSetProvider};
-use stacks::chainstate::stacks::db::blocks::DummyEventDispatcher;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::config::chain_data::MinerStats;
-pub use stacks::config::{Config, ConfigFile};
 use stacks_common::alloc_tracker::{tracking_allocator_installed, TrackingAllocator};
 use stacks_common::util::db::{set_sqlite_vfs, SqliteVfs};
 use stacks_common::versions::CUSTOM_VERSION_STRING;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::leader_block_commit::RewardSetInfo;
+use stackslib::chainstate::coordinator::{get_next_recipients, OnChainRewardSetProvider};
+use stackslib::chainstate::stacks::db::blocks::DummyEventDispatcher;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::config::chain_data::MinerStats;
+pub use stackslib::config::{Config, ConfigFile};
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_arch = "arm")))]
 use tikv_jemallocator::Jemalloc;
 
@@ -488,7 +488,7 @@ fn main() {
 }
 
 fn version() -> String {
-    stacks::version_string("stacks-node", option_env!("STACKS_NODE_VERSION"))
+    stackslib::version_string("stacks-node", option_env!("STACKS_NODE_VERSION"))
 }
 
 fn print_help() {

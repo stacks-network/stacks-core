@@ -22,9 +22,9 @@ use std::thread::{self, sleep};
 use std::time::{Duration, SystemTime};
 
 use rand::Rng;
-use stacks::net::http::HttpRequestContents;
-use stacks::net::httpcore::{send_http_request, StacksHttpRequest};
-use stacks::types::net::PeerHost;
+use stackslib::net::http::HttpRequestContents;
+use stackslib::net::httpcore::{send_http_request, StacksHttpRequest};
+use stackslib::types::net::PeerHost;
 use url::Url;
 
 use crate::event_dispatcher::db::EventDispatcherDbConnection;

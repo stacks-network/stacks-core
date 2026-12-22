@@ -21,14 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-use blockstack_lib::chainstate::stacks::{
-    CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
-    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
-    TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
-    TransactionSpendingCondition, TransactionVersion,
-};
-use blockstack_lib::net::api::get_tenures_fork_info::TenureForkingInfo;
 use clarity::types::chainstate::{BurnchainHeaderHash, SortitionId, StacksAddress};
 use clarity::types::PrivateKey;
 use clarity::util::vrf::VRFProof;
@@ -44,6 +36,14 @@ use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::hash::{Hash160, Sha512Trunc256Sum};
 use stacks_common::util::secp256k1::MessageSignature;
 use stacks_common::{function_name, info};
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+use stackslib::chainstate::stacks::{
+    CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
+    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
+    TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
+    TransactionSpendingCondition, TransactionVersion,
+};
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
 
 use crate::chainstate::tests::make_parent_header_meta;
 use crate::chainstate::v2::{GlobalStateView, SortitionState};

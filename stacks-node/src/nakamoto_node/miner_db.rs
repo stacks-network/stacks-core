@@ -16,9 +16,9 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use stacks::config::Config;
-use stacks::types::chainstate::StacksPublicKey;
-use stacks::util_lib::db::{sqlite_open, tx_begin_immediate, Error as DBError};
+use stackslib::config::Config;
+use stackslib::types::chainstate::StacksPublicKey;
+use stackslib::util_lib::db::{sqlite_open, tx_begin_immediate, Error as DBError};
 
 /// Structure for storing **non-confidential** miner information
 ///  which can be reused between restarts

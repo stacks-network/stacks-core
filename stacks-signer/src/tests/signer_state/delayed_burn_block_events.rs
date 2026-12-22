@@ -21,13 +21,13 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
-use blockstack_lib::chainstate::stacks::db::StacksBlockHeaderTypes;
-use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
 use clarity::types::chainstate::{BurnchainHeaderHash, ConsensusHash, SortitionId};
 use clarity::util::hash::Hash160;
 use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState, SignerStateMachine};
+use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
+use stackslib::chainstate::stacks::db::StacksBlockHeaderTypes;
+use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+use stackslib::net::api::getsortition::SortitionInfo;
 
 use super::test_proposal_eval_config;
 use crate::chainstate::{ProposalEvalConfig, SignerChainstateError};

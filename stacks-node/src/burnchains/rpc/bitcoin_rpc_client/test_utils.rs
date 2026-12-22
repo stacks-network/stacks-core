@@ -19,12 +19,12 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use stacks::burnchains::bitcoin::address::BitcoinAddress;
-use stacks::burnchains::bitcoin::BitcoinNetworkType;
-use stacks::burnchains::Txid;
-use stacks::types::chainstate::BurnchainHeaderHash;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::Transaction;
 use stacks_common::deps_common::bitcoin::network::serialize::deserialize_hex;
+use stackslib::burnchains::bitcoin::address::BitcoinAddress;
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::burnchains::Txid;
+use stackslib::types::chainstate::BurnchainHeaderHash;
 
 use crate::burnchains::rpc::bitcoin_rpc_client::{
     deserialize_string_to_bitcoin_address, BitcoinRpcClient, BitcoinRpcClientResult,

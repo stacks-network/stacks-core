@@ -19,11 +19,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::{fs, thread};
 
-use stacks::burnchains::Burnchain;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::net::p2p::PeerNetwork;
 use stacks_common::types::StacksEpochId;
+use stackslib::burnchains::Burnchain;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::net::p2p::PeerNetwork;
 
 use crate::event_dispatcher::EventDispatcher;
 use crate::globals::NeonGlobals;

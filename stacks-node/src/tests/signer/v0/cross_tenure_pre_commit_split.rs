@@ -16,11 +16,11 @@ use std::env;
 use std::time::Duration;
 
 use libsigner::v0::messages::RejectReason;
-use stacks::chainstate::stacks::TenureChangeCause;
 use stacks_signer::v0::tests::{
     PreCommitDeferral, TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_REJECT_ALL_BLOCK_PROPOSAL,
     TEST_REJECT_ALL_BLOCK_PROPOSAL_REASON, TEST_SIGNERS_DEFER_PRE_COMMITS,
 };
+use stackslib::chainstate::stacks::TenureChangeCause;
 
 use super::{
     verify_sortition_winner, wait_for_block_pre_commits_from_signers, wait_for_block_proposal,

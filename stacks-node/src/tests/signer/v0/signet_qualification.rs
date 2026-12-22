@@ -21,16 +21,16 @@ use std::{env, thread};
 
 use clarity::vm::types::QualifiedContractIdentifier;
 use pinny::tag;
-use stacks::burnchains::bitcoin::{signet, BitcoinNetworkType};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::config::{Config, DEFAULT_SIGNET_MAGIC_BYTES};
-use stacks::core::test_util::make_stacks_transfer_serialized;
-use stacks::core::{
+use stacks_signer::config::{GlobalConfig as SignerConfig, Network};
+use stackslib::burnchains::bitcoin::{signet, BitcoinNetworkType};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::config::{Config, DEFAULT_SIGNET_MAGIC_BYTES};
+use stackslib::core::test_util::make_stacks_transfer_serialized;
+use stackslib::core::{
     StacksEpochId, CHAIN_ID_SIGNET, CHAIN_ID_TESTNET, PEER_VERSION_TESTNET, STACKS_EPOCH_MAX,
 };
-use stacks::types::chainstate::{StacksAddress, StacksPrivateKey};
-use stacks::util::secp256k1::Secp256k1PublicKey;
-use stacks_signer::config::{GlobalConfig as SignerConfig, Network};
+use stackslib::types::chainstate::{StacksAddress, StacksPrivateKey};
+use stackslib::util::secp256k1::Secp256k1PublicKey;
 
 use super::{MultipleMinerTest, SbtcRegistryStub};
 use crate::run_loop::boot_nakamoto::BootRunLoop;

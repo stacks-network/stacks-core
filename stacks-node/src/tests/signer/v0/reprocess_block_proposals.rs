@@ -14,8 +14,8 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::env;
 
-use stacks::chainstate::burn::db::sortdb::{SortitionDB, TEST_PAUSE_BLOCK_SORTITION_COMMIT};
-use stacks::chainstate::stacks::TenureChangeCause;
+use stackslib::chainstate::burn::db::sortdb::{SortitionDB, TEST_PAUSE_BLOCK_SORTITION_COMMIT};
+use stackslib::chainstate::stacks::TenureChangeCause;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};

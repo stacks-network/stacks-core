@@ -17,8 +17,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::StacksTransaction;
 use clarity::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId};
 use clarity::util::hash::Sha512Trunc256Sum;
 use libsigner::v0::messages::{BlockRejection, BlockResponse, RejectReason};
@@ -28,6 +26,8 @@ use stacks_common::types::chainstate::{StacksPrivateKey, StacksPublicKey};
 use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::tests::TestFlag;
 use stacks_common::{error, info, warn};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::StacksTransaction;
 
 use super::signer::{Signer, TEST_REPEAT_PROPOSAL_RESPONSE};
 use crate::signerdb::BlockInfo;
@@ -657,17 +657,6 @@ mod async_sibling_validation {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
 
-    use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-    use blockstack_lib::chainstate::stacks::boot::RewardSet;
-    use blockstack_lib::chainstate::stacks::{
-        CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
-        TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
-        TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
-        TransactionSpendingCondition, TransactionVersion,
-    };
-    use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-    use blockstack_lib::net::api::getsortition::SortitionInfo;
-    use blockstack_lib::net::api::postblock_proposal::{BlockValidateOk, BlockValidateResponse};
     use clarity::util::hash::{Hash160, Sha512Trunc256Sum};
     use clarity::util::vrf::VRFProof;
     use clarity::vm::costs::ExecutionCost;
@@ -685,6 +674,17 @@ mod async_sibling_validation {
     use stacks_common::util::get_epoch_time_secs;
     use stacks_common::util::hash::MerkleTree;
     use stacks_common::util::secp256k1::MessageSignature;
+    use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+    use stackslib::chainstate::stacks::boot::RewardSet;
+    use stackslib::chainstate::stacks::{
+        CoinbasePayload, SinglesigHashMode, SinglesigSpendingCondition, StacksTransaction,
+        TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionAuth,
+        TransactionPayload, TransactionPostConditionMode, TransactionPublicKeyEncoding,
+        TransactionSpendingCondition, TransactionVersion,
+    };
+    use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+    use stackslib::net::api::getsortition::SortitionInfo;
+    use stackslib::net::api::postblock_proposal::{BlockValidateOk, BlockValidateResponse};
 
     use super::BlockMessageRecorder;
     use crate::chainstate::{SelfAsTip, SortitionData};
@@ -4788,12 +4788,12 @@ mod reorged_burn_view {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-    use blockstack_lib::net::api::getblockview::BlockViewInfo;
     use clarity::util::get_epoch_time_secs;
     use libsigner::v0::messages::{RejectReason, SignerMessage};
     use libsigner::{BlockProposal, BlockProposalData, SignerEvent};
     use stacks_common::types::chainstate::{BurnchainHeaderHash, ConsensusHash, StacksBlockId};
+    use stackslib::chainstate::nakamoto::NakamotoBlock;
+    use stackslib::net::api::getblockview::BlockViewInfo;
 
     use super::async_sibling_validation::{
         first_received, fixture_miner, following_active_miner, following_active_miner_built_on,
@@ -5517,8 +5517,6 @@ mod reward_cycle_retirement {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
-    use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
     use clarity::types::chainstate::{ConsensusHash, StacksBlockId, TrieHash};
     use clarity::util::hash::Sha512Trunc256Sum;
     use libsigner::v0::messages::RejectReason;
@@ -5527,6 +5525,8 @@ mod reward_cycle_retirement {
     use stacks_common::types::chainstate::StacksPrivateKey;
     use stacks_common::util::get_epoch_time_secs;
     use stacks_common::util::secp256k1::MessageSignature;
+    use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
+    use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
 
     use super::async_sibling_validation::{
         following_active_miner, tenure_start, validate_ok, MockNode,

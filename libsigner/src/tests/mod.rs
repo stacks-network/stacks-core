@@ -25,13 +25,13 @@ use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, SystemTime};
 use std::{mem, thread};
 
-use blockstack_lib::chainstate::nakamoto::signer_set::NakamotoSigners;
-use blockstack_lib::chainstate::stacks::events::StackerDBChunksEvent;
 use clarity::util::hash::Sha512Trunc256Sum;
 use libstackerdb::StackerDBChunkData;
 use stacks_common::codec::{read_next, StacksMessageCodec};
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
 use stacks_common::util::sleep_ms;
+use stackslib::chainstate::nakamoto::signer_set::NakamotoSigners;
+use stackslib::chainstate::stacks::events::StackerDBChunksEvent;
 
 use crate::events::{SignerEvent, SignerEventTrait};
 use crate::v0::messages::SignerMessage;

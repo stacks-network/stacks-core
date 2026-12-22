@@ -17,13 +17,13 @@ use std::time::Duration;
 
 use libsigner::v0::messages::{BlockResponse, RejectReason, SignerMessage};
 use libsigner::BlockProposal;
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::core::test_util::to_addr;
-use stacks::types::chainstate::StacksPublicKey;
-use stacks::util::hash::Sha512Trunc256Sum;
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_signer::v0::tests::TEST_SIGNERS_IGNORE_PRE_COMMITS;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::core::test_util::to_addr;
+use stackslib::types::chainstate::StacksPublicKey;
+use stackslib::util::hash::Sha512Trunc256Sum;
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

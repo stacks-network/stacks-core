@@ -20,11 +20,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
-use blockstack_lib::chainstate::stacks::db::StacksBlockHeaderTypes;
-use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
-use blockstack_lib::net::api::get_tenures_fork_info::TenureForkingInfo;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
 use clarity::types::chainstate::{
     BurnchainHeaderHash, ConsensusHash, SortitionId, StacksAddress, StacksBlockId,
     StacksPrivateKey, StacksPublicKey, TrieHash,
@@ -39,6 +34,11 @@ use libsigner::v0::messages::{
 use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState, SignerStateMachine};
 use stacks_common::bitvec::BitVec;
 use stacks_common::function_name;
+use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
+use stackslib::chainstate::stacks::db::StacksBlockHeaderTypes;
+use stackslib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
+use stackslib::net::api::get_tenures_fork_info::TenureForkingInfo;
+use stackslib::net::api::getsortition::SortitionInfo;
 
 use crate::chainstate::{ProposalEvalConfig, SignerChainstateError, SortitionData};
 use crate::client::tests::{

@@ -30,7 +30,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use blockstack_lib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature;
 use clap::{CommandFactory, Parser};
 use clarity::types::chainstate::StacksPublicKey;
 use clarity::util::sleep_ms;
@@ -48,6 +47,7 @@ use stacks_signer::monitor_signers::SignerMonitor;
 use stacks_signer::signerdb::SignerDb;
 use stacks_signer::utils::stackerdb_session;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -280,7 +280,6 @@ fn main() {
 
 #[cfg(test)]
 pub mod tests {
-    use blockstack_lib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_message_hash;
     use clarity::util::secp256k1::Secp256k1PrivateKey;
     use clarity::vm::types::PrincipalData;
     use rand::{Rng, RngCore};
@@ -289,6 +288,7 @@ pub mod tests {
     use stacks_common::util::hash::hex_bytes;
     use stacks_common::util::secp256k1::{MessageSignature, Secp256k1PublicKey};
     use stacks_signer::cli::{VerifyVoteArgs, Vote, VoteInfo};
+    use stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_message_hash;
 
     use super::{handle_generate_staking_signature, *};
     use crate::{GenerateStakingSignatureArgs, GlobalConfig};
