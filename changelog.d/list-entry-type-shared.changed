@@ -1,0 +1,1 @@
+Reduced allocations when cloning Clarity list types by sharing their entry types. Type equality, sizes, costs and serialization are unchanged.

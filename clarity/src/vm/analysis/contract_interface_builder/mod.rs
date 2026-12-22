@@ -210,13 +210,10 @@ impl ContractInterfaceAtomType {
             SequenceType(BufferType(len)) => {
                 ContractInterfaceAtomType::buffer { length: len.into() }
             }
-            SequenceType(ListType(list_data)) => {
-                let (type_f, length) = list_data.clone().destruct();
-                ContractInterfaceAtomType::list {
-                    type_f: Box::new(Self::from_type_signature(&type_f)),
-                    length,
-                }
-            }
+            SequenceType(ListType(list_data)) => ContractInterfaceAtomType::list {
+                type_f: Box::new(Self::from_type_signature(list_data.get_list_item_type())),
+                length: list_data.get_max_len(),
+            },
             OptionalType(sig) => {
                 ContractInterfaceAtomType::optional(Box::new(Self::from_type_signature(sig)))
             }
