@@ -2583,3 +2583,34 @@ fn test_for_each_leaf_callback_error_propagates() {
         "callback should have been called exactly once"
     );
 }
+
+/// A height reused during a walk must still resolve ancestors on the requested fork.
+#[test]
+fn known_tip_height_preserves_fork_lookups() {
+    let mut marf =
+        MARF::from_storage(TrieFileStorage::new_memory(MARFOpenOpts::default()).unwrap());
+    let root = BlockHeaderHash([1; 32]);
+    marf.begin(&BlockHeaderHash::sentinel(), &root).unwrap();
+    marf.commit().unwrap();
+    for byte in [2, 4] {
+        let parent = BlockHeaderHash([byte; 32]);
+        let tip = BlockHeaderHash([byte + 1; 32]);
+        marf.begin(&root, &parent).unwrap();
+        marf.commit().unwrap();
+        marf.begin(&parent, &tip).unwrap();
+        marf.commit().unwrap();
+        marf.with_conn(|conn| {
+            for height in 0..=3 {
+                let expected = MARF::get_block_at_height(conn, height, &tip).unwrap();
+                assert_eq!(
+                    MARF::resolve_block_at_height(conn, height, &tip, Some(2)).unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(
+                MARF::resolve_block_at_height(conn, 1, &tip, Some(2)).unwrap(),
+                Some(parent)
+            );
+        });
+    }
+}
