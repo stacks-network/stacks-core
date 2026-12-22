@@ -172,7 +172,7 @@ const DEFAULT_STACKERDB_TIMEOUT_SECS: u64 = 10;
 /// Default number of milliseconds that a miner should wait before re-proposing a
 /// block that some signers rejected for a transient reason.
 const DEFAULT_TRANSIENT_REJECTION_RETRY_MS: u64 = 5_000;
-/// Default maximum size for a tenure (note: the counter is reset on tenure extend).
+/// Default maximum transaction bytes in a tenure (note: the counter is reset on tenure extend).
 pub const DEFAULT_MAX_TENURE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Default maximum memory allocation during miner block assembly
 const DEFAULT_MINER_ASSEMBLY_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GB
@@ -3358,10 +3358,16 @@ pub struct MinerConfig {
     /// @default: [`DEFAULT_STACKERDB_TIMEOUT_SECS`]
     /// @units: seconds.
     pub stackerdb_timeout: Duration,
-    /// Defines them maximum numnber of bytes to allow in a tenure.
+    /// Defines the maximum number of transaction bytes to allow in a tenure.
     /// The miner will stop mining if the limit is reached.
+    /// As with the block size limit, only transactions count: block headers, with their
+    /// signer signatures, do not. The count covers the blocks since the last tenure change
+    /// or tenure extend.
     /// ---
     /// @default: [`DEFAULT_MAX_TENURE_BYTES`]
+    /// @notes:
+    ///   - Block proposal validation applies the default limit to every proposal,
+    ///     whatever this setting is, so signers reject blocks past the default.
     /// @units: bytes.
     pub max_tenure_bytes: u64,
     /// Enable logging of skipped transactions (generally used for tests)

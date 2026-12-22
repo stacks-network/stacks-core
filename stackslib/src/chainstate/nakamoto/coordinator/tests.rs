@@ -42,7 +42,7 @@ use crate::chainstate::burn::operations::{
 };
 use crate::chainstate::coordinator::tests::{p2pkh_from, NullEventDispatcher};
 use crate::chainstate::nakamoto::fault_injection::*;
-use crate::chainstate::nakamoto::miner::NakamotoBlockBuilder;
+use crate::chainstate::nakamoto::miner::{MinerTenureInfoCause, NakamotoBlockBuilder};
 use crate::chainstate::nakamoto::test_signers::TestSigners;
 use crate::chainstate::nakamoto::tests::get_account;
 use crate::chainstate::nakamoto::tests::node::TestStacker;
@@ -56,6 +56,10 @@ use crate::chainstate::stacks::boot::test::{
 use crate::chainstate::stacks::boot::MINERS_NAME;
 use crate::chainstate::stacks::db::{MinerPaymentTxFees, StacksChainState};
 use crate::chainstate::stacks::events::TransactionOrigin;
+use crate::chainstate::stacks::miner::{
+    BlockBuilder, BlockLimitFunction, TransactionResourceBudgets, TransactionResult,
+    TransactionSkipped,
+};
 use crate::chainstate::stacks::tests::TestStacksNode;
 use crate::chainstate::stacks::{
     Error as ChainstateError, StacksTransaction, StacksTransactionSigner, TenureChangeCause,
@@ -4631,4 +4635,225 @@ fn test_stacks_on_burnchain_ops() {
 
     peer.check_nakamoto_migration();
     peer.check_malleablized_blocks(all_blocks, 2);
+}
+
+/// The tenure size limit counts transaction bytes only, as the block size limit does. A block's
+/// header, with its signer signatures, must not count toward the limit, neither in the stored
+/// tenure total nor in the check that the miner and block proposal validation make against it,
+/// however large the signature set is. Transactions still reach the limit.
+///
+/// A block that begins with a tenure extend starts a new count, so a tenure at the limit can
+/// still be extended.
+#[test]
+fn tenure_size_counts_transaction_bytes_only() {
+    let private_key = StacksPrivateKey::from_seed(&[2]);
+    let addr = StacksAddress::from_public_keys(
+        C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
+        &AddressHashMode::SerializeP2PKH,
+        1,
+        &vec![StacksPublicKey::from_private(&private_key)],
+    )
+    .unwrap();
+
+    // one signing key per stacker, so every block carries one signature per stacker (the test
+    // reward set cannot hold many more distinct signers)
+    let num_signers: u8 = 4;
+    let key_ids: Vec<u8> = (0..num_signers).collect();
+    let (mut test_signers, test_stackers) = TestStacker::multi_signing_set(&key_ids);
+    let mut peer = boot_nakamoto(
+        function_name!(),
+        vec![(addr.clone().into(), 100_000_000)],
+        &mut test_signers,
+        &test_stackers,
+        None,
+    );
+
+    let (burn_ops, mut tenure_change, miner_key) =
+        peer.begin_nakamoto_tenure(TenureChangeCause::BlockFound);
+    let (_, _, consensus_hash) = peer.next_burnchain_block(burn_ops);
+    let vrf_proof = peer.make_nakamoto_vrf_proof(miner_key);
+    tenure_change.tenure_consensus_hash = consensus_hash.clone();
+    tenure_change.burn_view_consensus_hash = consensus_hash;
+    let tenure_change_tx = peer
+        .chain
+        .miner
+        .make_nakamoto_tenure_change(tenure_change.clone());
+    let coinbase_tx = peer.chain.miner.make_nakamoto_coinbase(None, vrf_proof);
+
+    let recipient_addr =
+        StacksAddress::from_string("ST2YM3J4KQK09V670TD6ZZ1XYNYCNGCWCVTASN5VM").unwrap();
+    let num_blocks = 5;
+    let blocks: Vec<NakamotoBlock> = peer
+        .make_nakamoto_tenure(
+            tenure_change_tx,
+            coinbase_tx,
+            &mut test_signers,
+            |_miner, chainstate, sortdb, blocks_so_far| {
+                if blocks_so_far.len() >= num_blocks {
+                    return vec![];
+                }
+                let account = get_account(chainstate, sortdb, &addr);
+                vec![make_token_transfer(
+                    chainstate,
+                    sortdb,
+                    &private_key,
+                    account.nonce,
+                    100,
+                    1,
+                    &recipient_addr,
+                )]
+            },
+        )
+        .into_iter()
+        .map(|(block, ..)| block)
+        .collect();
+    assert_eq!(blocks.len(), num_blocks);
+
+    let sortdb = peer.chain.sortdb.as_ref().unwrap();
+    let chainstate = &mut peer.chain.stacks_node.as_mut().unwrap().chainstate;
+
+    // The stored tenure total is the running sum of transaction bytes; the headers, with
+    // their signature sets, are left out.
+    let mut tx_bytes = 0;
+    for block in blocks.iter() {
+        let (stored, stored_size) = chainstate
+            .nakamoto_blocks_db()
+            .get_nakamoto_block(&block.block_id())
+            .unwrap()
+            .unwrap();
+        let block_tx_bytes: u64 = stored.txs.iter().map(|tx| tx.tx_len()).sum();
+        assert_eq!(
+            stored.header.signer_signature.len(),
+            usize::from(num_signers)
+        );
+        // the stored block is its header, the transaction count, and the transactions
+        let header_len = u64::try_from(stored.header.serialize_to_vec().len()).unwrap();
+        assert_eq!(stored_size, header_len + 4 + block_tx_bytes);
+        tx_bytes += block_tx_bytes;
+        let total = NakamotoChainState::get_block_header_nakamoto_total_tenure_size(
+            chainstate.db(),
+            &block.block_id(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(total, tx_bytes);
+    }
+
+    // The builder that block proposal validation and the miner use: the next transaction fits
+    // exactly when the tenure's transaction bytes plus its own stay under the limit.
+    let tip =
+        NakamotoChainState::get_block_header(chainstate.db(), &blocks.last().unwrap().block_id())
+            .unwrap()
+            .unwrap();
+    let tip_header = tip.anchored_header.as_stacks_nakamoto().unwrap().clone();
+    let account = get_account(chainstate, sortdb, &addr);
+    let tx = make_token_transfer(
+        chainstate,
+        sortdb,
+        &private_key,
+        account.nonce,
+        100,
+        1,
+        &recipient_addr,
+    );
+    // Try `txs` in order in a block built on the tip, which a tenure extend begins if given.
+    let mut try_txs = |max_tenure_bytes: u64,
+                       tenure_extend: Option<&StacksTransaction>,
+                       txs: &[&StacksTransaction]| {
+        let mut builder = NakamotoBlockBuilder::new(
+            &tip,
+            &tip.consensus_hash,
+            tip_header.burn_spent,
+            tenure_extend,
+            None,
+            tip_header.pox_treatment.len(),
+            None,
+            None,
+            None,
+            max_tenure_bytes,
+        )
+        .unwrap();
+        let cause = if tenure_extend.is_some() {
+            MinerTenureInfoCause::Extended
+        } else {
+            MinerTenureInfoCause::NoTenureChange
+        };
+        let burn_dbconn = sortdb.index_handle_at_tip();
+        let mut tenure_info = builder
+            .load_tenure_info(chainstate, &burn_dbconn, cause)
+            .unwrap();
+        let mut tenure_tx = builder
+            .tenure_begin(&burn_dbconn, &mut tenure_info)
+            .unwrap();
+        let results: Vec<_> = tenure_extend
+            .into_iter()
+            .chain(txs.iter().copied())
+            .map(|tx| {
+                builder.try_mine_tx_with_len(
+                    &mut tenure_tx,
+                    tx,
+                    tx.tx_len(),
+                    &BlockLimitFunction::NO_LIMIT_HIT,
+                    &TransactionResourceBudgets::unlimited(),
+                    &mut 0,
+                )
+            })
+            .collect();
+        tenure_tx.rollback_block();
+        results
+    };
+    let is_success = |result: &TransactionResult| matches!(result, TransactionResult::Success(..));
+    let is_too_big = |result: &TransactionResult| {
+        matches!(
+            result,
+            TransactionResult::Skipped(TransactionSkipped {
+                error: ChainstateError::TenureTooBigError,
+                ..
+            })
+        )
+    };
+
+    let limit = tx_bytes + tx.tx_len();
+    assert!(
+        is_success(&try_txs(limit + 1, None, &[&tx])[0]),
+        "signature bytes must not count toward the tenure size limit"
+    );
+    assert!(
+        is_too_big(&try_txs(limit, None, &[&tx])[0]),
+        "transaction bytes must still reach the tenure size limit"
+    );
+
+    // A tenure extend starts a new count, as the stored total does, so a tenure that has
+    // reached the limit can still be extended, and the extend block can carry transactions.
+    let tenure_extend_tx = peer
+        .chain
+        .miner
+        .make_nakamoto_tenure_change(tenure_change.extend(
+            tip.consensus_hash.clone(),
+            tip.index_block_hash(),
+            u32::try_from(num_blocks).unwrap(),
+        ));
+    assert!(
+        is_too_big(&try_txs(tx_bytes, None, &[&tx])[0]),
+        "the tenure is at the limit"
+    );
+    let results = try_txs(tx_bytes, Some(&tenure_extend_tx), &[&tx]);
+    assert!(
+        is_success(&results[0]),
+        "a tenure at the limit must still accept a tenure extend"
+    );
+    assert!(
+        is_success(&results[1]),
+        "transactions after a tenure extend count toward a new total"
+    );
+
+    // The new count still has the limit.
+    let limit = tenure_extend_tx.tx_len() + tx.tx_len();
+    let results = try_txs(limit + 1, Some(&tenure_extend_tx), &[&tx]);
+    assert!(is_success(&results[0]) && is_success(&results[1]));
+    let results = try_txs(limit, Some(&tenure_extend_tx), &[&tx]);
+    assert!(
+        is_success(&results[0]) && is_too_big(&results[1]),
+        "the count that a tenure extend starts must still reach the limit"
+    );
 }
