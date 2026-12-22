@@ -65,6 +65,9 @@ pub use stacks_common::consts::{
 // default port
 pub const NETWORK_P2P_PORT: u16 = 6265;
 
+/// Stack size for threads that build, validate, or process blocks.
+pub const BLOCK_PROCESSOR_STACK_SIZE: usize = 32 * 1024 * 1024; // 32 MB
+
 // Number of previous burnchain blocks to search to find burnchain-hosted Stacks operations
 pub const BURNCHAIN_TX_SEARCH_WINDOW: u8 = 6;
 

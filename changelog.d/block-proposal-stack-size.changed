@@ -1,0 +1,1 @@
+Block proposal validation now runs on a thread with the same 32 MB stack as the other block-processing threads, instead of the default thread stack size.

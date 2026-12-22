@@ -57,7 +57,7 @@ use self::relayer::{RelayerDirective, RelayerThread};
 pub const RELAYER_MAX_BUFFER: usize = 1;
 const VRF_MOCK_MINER_KEY: u64 = 1;
 
-pub const BLOCK_PROCESSOR_STACK_SIZE: usize = 32 * 1024 * 1024; // 32 MB
+pub use stackslib::core::BLOCK_PROCESSOR_STACK_SIZE;
 
 pub type BlockCommits = HashSet<Txid>;
 

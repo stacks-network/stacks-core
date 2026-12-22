@@ -49,6 +49,7 @@ use crate::chainstate::stacks::miner::{
 use crate::chainstate::stacks::{Error as ChainError, TransactionPayload};
 use crate::config::DEFAULT_MAX_TENURE_BYTES;
 use crate::core::mempool::ProposalCallbackReceiver;
+use crate::core::BLOCK_PROCESSOR_STACK_SIZE;
 use crate::net::connection::ConnectionOptions;
 use crate::net::http::{
     http_reason, parse_json, Error, HttpContentType, HttpRequest, HttpRequestContents,
@@ -339,6 +340,7 @@ impl NakamotoBlockProposal {
         let auth_token = connection_opts.auth_token.clone();
         thread::Builder::new()
             .name("block-proposal".into())
+            .stack_size(BLOCK_PROCESSOR_STACK_SIZE)
             .spawn(move || {
                 let result = self
                     .validate(
