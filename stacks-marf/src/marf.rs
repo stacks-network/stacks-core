@@ -322,12 +322,17 @@ impl<'a, T: MarfTrieId> MarfTransaction<'a, T> {
         if let Some(_tip) = self.open_chain_tip.take() {
             self.storage.flush()?;
         }
+        self.storage.release_serialized_lock()?;
         self.storage.commit_tx();
         Ok(())
     }
 
     /// Finish writing the next trie in the MARF, but change the hash of the current Trie's
     /// block hash to something other than what we opened it as.  This persists all changes.
+    ///
+    /// Returns [`Error::NotOpenedError`] and rolls the transaction back if no extension is open,
+    /// such as after [`Self::serialize_and_discard`] or [`Self::promote_from`]; use
+    /// [`Self::commit`] to keep the transaction's other writes.
     pub fn commit_to(mut self, real_bhh: &T) -> Result<(), Error> {
         if self.storage.readonly() {
             return Err(Error::ReadOnlyError);
@@ -335,28 +340,12 @@ impl<'a, T: MarfTrieId> MarfTransaction<'a, T> {
         if self.storage.unconfirmed() {
             return Err(Error::UnconfirmedError);
         }
-        if let Some(_tip) = self.open_chain_tip.take() {
-            self.storage.flush_to(real_bhh)?;
-            self.storage.commit_tx();
+        if self.open_chain_tip.take().is_none() {
+            return Err(Error::NotOpenedError);
         }
-        Ok(())
-    }
-
-    /// Discard the provisional trie and commit the remaining SQL changes in this transaction.
-    ///
-    /// Clears transient trie state even on lock-release failure, so the placeholder can be reused.
-    pub fn discard_trie_and_commit(mut self) -> Result<(), Error> {
-        if self.storage.readonly() {
-            return Err(Error::ReadOnlyError);
-        }
-        if self.storage.unconfirmed() {
-            return Err(Error::UnconfirmedError);
-        }
-
-        self.open_chain_tip.take();
-        self.storage.discard_provisional_trie()?;
+        self.storage.flush_to(real_bhh)?;
+        self.storage.release_serialized_lock()?;
         self.storage.commit_tx();
-
         Ok(())
     }
 
@@ -366,7 +355,8 @@ impl<'a, T: MarfTrieId> MarfTransaction<'a, T> {
     /// The bytes depend on this database's ancestor layout and are not portable state.
     ///
     /// Reads remain available after serialization. If savepoint rollback restores the extension's
-    /// lock, [`Self::discard_trie_and_commit`] releases it without requiring an open extension.
+    /// lock, [`Self::promote_from`], [`Self::commit`] and [`Self::commit_to`] release it; only the
+    /// most recent serialization in this transaction is tracked.
     ///
     /// Returns [`Error::NotOpenedError`] if no extension is open. The caller must roll back on
     /// serialization failure.

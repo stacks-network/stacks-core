@@ -229,6 +229,7 @@ fn reorg_timing_testing(
             consensus_hash: last_sortition.data.consensus_hash.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([1; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
         TenureForkingInfo {
@@ -239,6 +240,7 @@ fn reorg_timing_testing(
             consensus_hash: view.cur_sortition.data.parent_tenure_id.clone(),
             was_sortition: true,
             first_block_mined: Some(StacksBlockId([2; 32])),
+            stacks_tip_height: None,
             nakamoto_blocks: None,
         },
     ];

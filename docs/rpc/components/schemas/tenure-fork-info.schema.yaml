@@ -34,6 +34,13 @@ properties:
     type: [string, "null"]
     description: 0x-prefixed index-block ID of the first Stacks block in the tenure (if any)
     pattern: '^0x[0-9a-fA-F]{64}$'
+  stacks_tip_height:
+    type: integer
+    format: uint64
+    description: >-
+      Height of the node's canonical Stacks tip when this entry was produced.
+      For a Nakamoto tenure, `first_block_mined` is resolved against that
+      same tip.
   nakamoto_blocks:
     type: "null"
     deprecated: true

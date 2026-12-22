@@ -19,6 +19,7 @@
 
 use stacks_common::types::chainstate::PoxId;
 
+use crate::burnchains::db::BurnchainDB;
 use crate::burnchains::{
     Burnchain, BurnchainBlockHeader, BurnchainStateTransition, Error as BurnchainError,
 };
@@ -122,6 +123,7 @@ impl SortitionHandleTx<'_> {
     fn process_checked_block_ops(
         &mut self,
         mainnet: bool,
+        burnchain_db: &BurnchainDB,
         burnchain: &Burnchain,
         parent_snapshot: &BlockSnapshot,
         block_header: &BurnchainBlockHeader,
@@ -136,7 +138,7 @@ impl SortitionHandleTx<'_> {
         let this_block_hash = block_header.block_hash.clone();
 
         // make the burn distribution, and in doing so, identify the user burns that we'll keep
-        let state_transition = BurnchainStateTransition::from_block_ops(self, burnchain, parent_snapshot, this_block_ops, missed_commits)
+        let state_transition = BurnchainStateTransition::from_block_ops(self, burnchain_db, burnchain, parent_snapshot, this_block_ops, missed_commits)
             .map_err(|e| {
                 error!("TRANSACTION ABORTED when converting {} blockstack operations in block {} ({}) to a burn distribution: {:?}", this_block_ops.len(), this_block_height, &this_block_hash, e);
                 e
@@ -247,6 +249,7 @@ impl SortitionHandleTx<'_> {
     pub fn process_block_ops(
         &mut self,
         mainnet: bool,
+        burnchain_db: &BurnchainDB,
         burnchain: &Burnchain,
         parent_snapshot: &BlockSnapshot,
         block_header: &BurnchainBlockHeader,
@@ -308,6 +311,7 @@ impl SortitionHandleTx<'_> {
         let res = self
             .process_checked_block_ops(
                 mainnet,
+                burnchain_db,
                 burnchain,
                 parent_snapshot,
                 block_header,
@@ -335,6 +339,7 @@ impl SortitionHandleTx<'_> {
     pub fn process_block_txs(
         &mut self,
         mainnet: bool,
+        burnchain_db: &BurnchainDB,
         parent_snapshot: &BlockSnapshot,
         this_block_header: &BurnchainBlockHeader,
         burnchain: &Burnchain,
@@ -355,6 +360,7 @@ impl SortitionHandleTx<'_> {
 
         let new_snapshot = self.process_block_ops(
             mainnet,
+            burnchain_db,
             burnchain,
             parent_snapshot,
             this_block_header,
@@ -476,6 +482,7 @@ mod tests {
             let processed = ic
                 .process_block_ops(
                     false,
+                    &BurnchainDB::transient(&burnchain),
                     &burnchain,
                     &snapshot,
                     &next_block_header,
@@ -599,6 +606,7 @@ mod tests {
         let (snapshot, transition) = ic
             .process_block_ops(
                 false,
+                &BurnchainDB::transient(&burnchain),
                 burnchain,
                 parent,
                 &header,

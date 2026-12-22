@@ -20,10 +20,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use stacks_common::types::chainstate::{BurnchainHeaderHash, ConsensusHash};
 use stacks_common::types::net::PeerHost;
 
-use crate::net::api::get_tenures_fork_info::GetTenuresForkInfo;
+use crate::chainstate::burn::db::sortdb::SortitionDB;
+use crate::net::api::get_tenures_fork_info::{GetTenuresForkInfo, TenureForkingInfo};
+use crate::net::api::tests::TestRPC;
 use crate::net::connection::ConnectionOptions;
-use crate::net::http::{HttpRequestPreamble, HttpVersion};
-use crate::net::httpcore::{RPCRequestHandler, StacksHttp};
+use crate::net::http::{HttpRequestContents, HttpRequestPreamble, HttpVersion};
+use crate::net::httpcore::{RPCRequestHandler, StacksHttp, StacksHttpRequest};
+use crate::net::test::TestEventObserver;
 use crate::net::Error as NetError;
 
 fn make_preamble<T: Display, R: Display>(start: &T, stop: &R) -> HttpRequestPreamble {
@@ -74,5 +77,66 @@ fn test_parse_request() {
                 assert_eq!(e, parsed_request.unwrap_err());
             }
         }
+    }
+}
+
+/// Every entry of a response spanning several tenures reports the height of the tip its
+/// `first_block_mined` was resolved against.
+#[test]
+fn response_reports_the_tip_height_first_block_mined_was_resolved_against() {
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 33333);
+    let test_observer = TestEventObserver::new();
+    let mut rpc_test = TestRPC::setup_nakamoto(function_name!(), &test_observer);
+    let tip_tenure = rpc_test.consensus_hash.clone();
+    let tip_height = rpc_test.tip_height;
+
+    // The two sortitions with a winner before the tip's.
+    let mut earlier_tenures = vec![];
+    {
+        let sortdb = rpc_test.peer_1.sortdb();
+        let mut cursor = SortitionDB::get_block_snapshot_consensus(sortdb.conn(), &tip_tenure)
+            .unwrap()
+            .unwrap();
+        while earlier_tenures.len() < 2 {
+            cursor = SortitionDB::get_block_snapshot(sortdb.conn(), &cursor.parent_sortition_id)
+                .unwrap()
+                .unwrap();
+            if cursor.sortition {
+                earlier_tenures.push(cursor.consensus_hash.clone());
+            }
+        }
+    }
+    let start_tenure = earlier_tenures.last().unwrap().clone();
+
+    let request = StacksHttpRequest::new_for_peer(
+        addr.into(),
+        "GET".into(),
+        format!("/v3/tenures/fork_info/{start_tenure}/{tip_tenure}"),
+        HttpRequestContents::new(),
+    )
+    .unwrap();
+    let response: serde_json::Value = rpc_test
+        .run_one(request)
+        .get_http_payload_ok()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let tenures: Vec<TenureForkingInfo> = serde_json::from_value(response).unwrap();
+
+    let reported: Vec<_> = tenures.iter().map(|t| t.consensus_hash.clone()).collect();
+    let mut expected = vec![tip_tenure];
+    expected.extend(earlier_tenures);
+    assert_eq!(reported, expected);
+    assert!(
+        tenures[0].first_block_mined.is_some(),
+        "the tip's own tenure has a first block on the canonical chain"
+    );
+    for tenure in tenures.iter() {
+        assert_eq!(
+            tenure.stacks_tip_height,
+            Some(tip_height),
+            "tenure {} must report the tip's height",
+            tenure.consensus_hash
+        );
     }
 }

@@ -142,9 +142,11 @@ db_path = "/var/lib/stacks-signer/signerdb.sqlite"
 # tenure_last_block_proposal_timeout_secs = 30
 
 # How long a pre-commit to one block bars a pre-commit to a sibling: another
-# block at the same height in the same tenure. A sibling this signer has
-# already SIGNED is barred permanently and is not governed by this setting;
-# the window covers only the weaker case where it has merely pre-committed.
+# block at the same height, in the same tenure or in another tenure. A sibling
+# this signer has already SIGNED is not governed by this setting: in the same
+# tenure it is barred permanently, and in another tenure it is barred while the
+# signature is fresh (tenure_last_block_proposal_timeout_secs). The window
+# covers only the weaker case where the signer has merely pre-committed.
 # Raising it widens the gap in which two siblings cannot both cross the
 # pre-commit threshold. The cost is latency on a legitimate replacement, but
 # only for a sibling whose fate is still open: once enough weight has rejected

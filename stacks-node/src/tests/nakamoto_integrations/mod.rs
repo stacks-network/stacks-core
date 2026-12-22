@@ -136,6 +136,8 @@ use crate::tests::signer::SignerTest;
 use crate::tests::{gen_random_port, get_chain_info, make_contract_publish, to_addr};
 use crate::{tests, BitcoinRegtestController, Config, ConfigFile, Keychain};
 
+mod missed_commits;
+
 pub static POX_DEFAULT_STACKER_BALANCE: u64 = 100_000_000_000_000;
 pub static POX_DEFAULT_STACKER_STX_AMT: u128 = 99_000_000_000_000;
 
@@ -1872,7 +1874,7 @@ fn simple_neon_integration() {
     }
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind.clone());
     // set the block commit delay very high, so that we can safely assert that
     //  only one commit is submitted per tenure without generating test flake.
@@ -2103,7 +2105,7 @@ fn restarting_miner() {
     }
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind.clone());
     naka_conf.miner.activated_vrf_key_path =
         Some(format!("{}/vrf_key", naka_conf.node.working_dir));
@@ -2336,7 +2338,7 @@ fn flash_blocks_on_epoch_3_FLAKY() {
     }
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind);
     let sender_sk = Secp256k1PrivateKey::random();
     // setup sender + recipient for a test stx transfer
@@ -2775,8 +2777,8 @@ fn multiple_miners() {
     naka_conf.node.local_peer_seed = vec![1, 1, 1, 1];
     naka_conf.miner.mining_key = Some(Secp256k1PrivateKey::from_seed(&[1]));
 
-    let node_2_rpc = 51026;
-    let node_2_p2p = 51025;
+    let node_2_rpc = gen_random_port();
+    let node_2_p2p = gen_random_port();
     let http_origin = format!("http://{}", &naka_conf.node.rpc_bind);
     naka_conf.node.pox_sync_sample_secs = 30;
     let sender_sk = Secp256k1PrivateKey::random();
@@ -6839,7 +6841,7 @@ fn signer_chainstate() {
 
     let mut signers = TestSigners::default();
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     let http_origin = format!("http://{}", &naka_conf.node.rpc_bind);
     naka_conf.node.prometheus_bind = Some(prom_bind.clone());
     let sender_sk = Secp256k1PrivateKey::random();
@@ -7030,6 +7032,7 @@ fn signer_chainstate() {
                 vote: None,
                 valid: Some(true),
                 proposed_time: get_epoch_time_secs(),
+                first_proposed_time: None,
                 approved_time: Some(get_epoch_time_secs()),
                 signed_self: None,
                 signed_group: None,
@@ -7102,6 +7105,7 @@ fn signer_chainstate() {
                 vote: None,
                 valid: Some(true),
                 proposed_time: get_epoch_time_secs(),
+                first_proposed_time: None,
                 approved_time: Some(get_epoch_time_secs()),
                 signed_self: Some(get_epoch_time_secs()),
                 signed_group: Some(get_epoch_time_secs()),
@@ -7379,7 +7383,7 @@ fn continue_tenure_extend() {
 
     let mut signers = TestSigners::default();
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind.clone());
     naka_conf.connection_options.block_proposal_max_age_secs = u64::MAX;
     naka_conf.miner.block_commit_delay = Duration::from_secs(600);
@@ -9756,7 +9760,7 @@ fn utxo_check_on_startup_panic() {
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
     println!("Nakamoto node started with config: {naka_conf:?}");
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind);
     naka_conf.miner.min_time_between_blocks_ms = 1_000_000;
 
@@ -9832,7 +9836,7 @@ fn utxo_check_on_startup_recover() {
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
     println!("Nakamoto node started with config: {naka_conf:?}");
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind);
     naka_conf.miner.min_time_between_blocks_ms = 1_000_000;
 
@@ -10337,7 +10341,7 @@ fn skip_mining_long_tx() {
     }
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind);
     naka_conf.miner.nakamoto_attempt_time_ms = 5_000;
     naka_conf.miner.tenure_cost_limit_per_block_percentage = None;
@@ -12799,7 +12803,7 @@ fn handle_considered_txs_foreign_key_failure() {
     }
 
     let (mut naka_conf, _miner_account) = naka_neon_integration_conf(None);
-    let prom_bind = "127.0.0.1:6000".to_string();
+    let prom_bind = format!("127.0.0.1:{}", gen_random_port());
     naka_conf.node.prometheus_bind = Some(prom_bind);
     naka_conf.miner.nakamoto_attempt_time_ms = 5_000;
     naka_conf.miner.tenure_cost_limit_per_block_percentage = None;

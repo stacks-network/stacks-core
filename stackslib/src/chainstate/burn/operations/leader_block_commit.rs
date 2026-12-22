@@ -1152,10 +1152,17 @@ impl LeaderBlockCommitOp {
             intended_sortition
         } else {
             // buggy behavior that must be preserved for compatibility :(
-            // bug: uses self.block_height to find the intended sortition ID (which won't work)
+            // bug: Uses self.block_height to find the intended sortition ID (which won't work).
             if miss_distance > self.block_height {
                 return Err(op_error::BlockCommitBadModulus);
             }
+
+            // In practice the bug means this code doesn't do anything in real envs, it always errors.
+            // On mainnet, because this `else` branch only runs in Epoch < 2.1, the sortition height
+            // is less than 120,000, while the block height is over 660,000, so the incorrect
+            // `get_ancestor_block_hash` won't find anything. In testnet, 2.1 start height is
+            // configured as 2 (in practice, current testnet at the time of writing starts at 236
+            // with Epoch 2.5).
             tx.get_ancestor_block_hash(self.block_height - miss_distance, &tx_tip)?
                 .ok_or_else(|| op_error::BlockCommitNoParent)?
 

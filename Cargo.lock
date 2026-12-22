@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-common"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "chrono",
  "curve25519-dalek",
@@ -3735,7 +3735,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-inspect"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "clap",
  "clarity",
@@ -3754,7 +3754,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-marf"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "nix",
  "rstest",
@@ -3771,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-node"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "backtrace",
  "base64 0.22.1",
@@ -3837,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-signer"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "backon",
  "clap",

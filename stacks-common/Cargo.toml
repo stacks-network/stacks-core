@@ -42,12 +42,12 @@ slog-term = { version = "2.6.0", default-features = false }
 thiserror = { workspace = true }
 
 # RustCrypto elliptic curve crates
-p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa"] }
-k256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa"] }
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa"] }
+k256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa"] }
 ecdsa = { version = "0.17.1", default-features = false, features = ["algorithm"] }
 
 # Optional dependencies
-getrandom = { version = "0.2", default-features = false, optional = true }
+getrandom = { version = "0.2.12", default-features = false, optional = true }
 rand = { workspace = true, optional = true }
 slog-json = { version = "2.3.0", default-features = false, optional = true }
 
@@ -64,7 +64,7 @@ winapi = { workspace = true, features = [
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The lazily-computed basepoint table speeds up signing and key derivation, but needs `std`
-k256 = { version = "0.14", default-features = false, features = ["std", "precomputed-tables"] }
+k256 = { version = "0.14.0", default-features = false, features = ["std", "precomputed-tables"] }
 rusqlite = { workspace = true, optional = true }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"), not(any(target_os="windows"))))'.dependencies]

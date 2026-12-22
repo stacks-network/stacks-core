@@ -1840,42 +1840,6 @@ fn marf_insert_flush_to_different_block() {
     }
 }
 
-/// Discarding a trie commits other SQL writes and leaves its placeholder reusable.
-#[test]
-fn test_marf_discard_trie_and_commit() {
-    let mut marf = MARF::from_path(":memory:", opts::OPTS_IMM.clone()).unwrap();
-    let parent = BlockHeaderHash([2; 32]);
-    marf.begin(&BlockHeaderHash::sentinel(), &parent).unwrap();
-    marf.commit().unwrap();
-    let parent_root = marf.get_root_hash_at(&parent).unwrap();
-    let placeholder = BlockHeaderHash([1; 32]);
-    marf.sqlite_conn()
-        .execute_batch("CREATE TABLE test_writes(value INTEGER)")
-        .unwrap();
-    marf.begin(&parent, &placeholder).unwrap();
-    marf.insert("key", MARFValue::from_value("discarded"))
-        .unwrap();
-    let tx = marf.begin_tx().unwrap();
-    tx.sqlite_tx()
-        .execute("INSERT INTO test_writes VALUES(42)", [])
-        .unwrap();
-    tx.discard_trie_and_commit().unwrap();
-    assert_eq!(marf.get_root_hash_at(&parent).unwrap(), parent_root);
-    assert_matches!(
-        trie_sql::get_block_identifier(marf.sqlite_conn(), &placeholder),
-        Err(Error::NotFoundError)
-    );
-    assert_eq!(
-        marf.sqlite_conn()
-            .query_row("SELECT value FROM test_writes", [], |row| row
-                .get::<_, u64>(0))
-            .unwrap(),
-        42
-    );
-    marf.begin(&parent, &placeholder).unwrap();
-    marf.drop_current();
-}
-
 /// Transaction rollback releases the extension even when explicit lock deletion fails.
 #[test]
 fn test_marf_drop_current_without_cleanup_queries() {
