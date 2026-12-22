@@ -966,3 +966,221 @@ fn test_sanitize_value_or_return_skips_before_2_4() {
     );
     assert_eq!(result, Ok(Value::UInt(1)));
 }
+
+fn optional_type(inner: TypeSignature) -> TypeSignature {
+    TypeSignature::new_option(inner).unwrap()
+}
+
+fn response_type(ok: TypeSignature, err: TypeSignature) -> TypeSignature {
+    TypeSignature::new_response(ok, err).unwrap()
+}
+
+fn list_type(entry: TypeSignature, max_len: u32) -> TypeSignature {
+    TypeSignature::list_of(entry, max_len).unwrap()
+}
+
+fn tuple_type(fields: &[(&str, TypeSignature)]) -> TypeSignature {
+    let fields: Vec<_> = fields
+        .iter()
+        .map(|(name, field)| {
+            (
+                ClarityName::try_from(name.to_string()).unwrap(),
+                field.clone(),
+            )
+        })
+        .collect();
+    TupleTypeSignature::try_from(fields).unwrap().into()
+}
+
+const UINT: TypeSignature = TypeSignature::UIntType;
+const BOOL: TypeSignature = TypeSignature::BoolType;
+/// Serialization of `u1`.
+const U1: &str = "0100000000000000000000000000000001";
+
+/// A successful decode, as the value's display form. It reads the whole input.
+fn decoded(value: &str) -> Result<String, (SerializationError, u64)> {
+    Ok(value.to_string())
+}
+
+/// A decode that fails expecting `expected_type`, after reading `bytes_read` bytes.
+fn rejected(
+    expected_type: &TypeSignature,
+    bytes_read: u64,
+) -> Result<String, (SerializationError, u64)> {
+    Err((
+        SerializationError::DeserializeExpected(Box::new(expected_type.clone())),
+        bytes_read,
+    ))
+}
+
+/// Decodes `hex` against `expected_type`, also returning how many bytes were
+/// read: on a failed decode that pins the point where it gave up.
+fn decode_typed(
+    hex: &str,
+    expected_type: &TypeSignature,
+    sanitize: bool,
+) -> (Result<String, SerializationError>, u64) {
+    let mut reader = std::io::Cursor::new(hex_bytes(hex).unwrap());
+    let result = Value::deserialize_read(&mut reader, Some(expected_type), sanitize)
+        .map(|value| value.to_string());
+    (result, reader.position())
+}
+
+/// Each value nested in an optional, response, list or tuple is checked
+/// against the matching part of the expected type.
+#[rstest]
+#[case::some(optional_type(UINT), format!("0a{U1}"), false, decoded("(some u1)"))]
+#[case::some_mismatch(optional_type(UINT), "0a03".into(), false, rejected(&UINT, 2))]
+#[case::ok_uses_ok_type(response_type(UINT, BOOL), format!("07{U1}"), false, decoded("(ok u1)"))]
+#[case::ok_rejects_err_type(response_type(UINT, BOOL), "0703".into(), false, rejected(&UINT, 2))]
+#[case::err_uses_err_type(response_type(UINT, BOOL), "0803".into(), false, decoded("(err true)"))]
+#[case::err_rejects_ok_type(response_type(UINT, BOOL), format!("08{U1}"), false, rejected(&BOOL, 2))]
+#[case::some_against_uint(UINT, "0a09".into(), false, rejected(&UINT, 1))]
+#[case::ok_against_optional(
+    optional_type(UINT),
+    format!("07{U1}"),
+    false,
+    rejected(&optional_type(UINT), 1)
+)]
+#[case::nested_mismatch_reports_innermost(
+    optional_type(response_type(optional_type(UINT), BOOL)),
+    "0a070a03".into(),
+    false,
+    rejected(&UINT, 4)
+)]
+#[case::list_elements_share_entry_type(
+    list_type(optional_type(optional_type(UINT)), 3),
+    format!("0b000000030a09090a0a{U1}"),
+    false,
+    decoded("((some none) none (some (some u1)))")
+)]
+#[case::list_later_element_mismatch(
+    list_type(optional_type(optional_type(UINT)), 3),
+    "0b000000020a090a0a03".into(),
+    false,
+    rejected(&UINT, 10)
+)]
+#[case::list_of_responses(
+    list_type(optional_type(response_type(BOOL, optional_type(BOOL))), 3),
+    "0b000000020a07030a0809".into(),
+    false,
+    decoded("((some (ok true)) (some (err none)))")
+)]
+#[case::tuple_fields(
+    tuple_type(&[("a", optional_type(UINT)), ("b", response_type(BOOL, UINT))]),
+    format!("0c0000000201610a{U1}016208{U1}"),
+    false,
+    decoded("(tuple (a (some u1)) (b (err u1)))")
+)]
+#[case::tuple_field_mismatch(
+    tuple_type(&[("a", optional_type(UINT)), ("b", response_type(BOOL, UINT))]),
+    format!("0c0000000201610a{U1}01620803"),
+    false,
+    rejected(&UINT, 29)
+)]
+#[case::tuple_unknown_field(
+    tuple_type(&[("a", optional_type(BOOL))]),
+    "0c00000001017809".into(),
+    false,
+    rejected(&tuple_type(&[("a", optional_type(BOOL))]), 7)
+)]
+#[case::tuple_unknown_field_sanitized(
+    tuple_type(&[("a", optional_type(BOOL))]),
+    "0c00000001017809".into(),
+    true,
+    rejected(&tuple_type(&[("a", optional_type(BOOL))]), 8)
+)]
+#[case::tuple_extra_field_sanitized(
+    tuple_type(&[("a", optional_type(BOOL))]),
+    "0c0000000201780a070301610a04".into(),
+    true,
+    decoded("(tuple (a (some false)))")
+)]
+#[case::tuple_extra_field_under_some_sanitized(
+    optional_type(tuple_type(&[("a", UINT)])),
+    format!("0a0c000000020161{U1}016203"),
+    true,
+    decoded("(some (tuple (a u1)))")
+)]
+#[case::tuple_extra_field_under_some(
+    optional_type(tuple_type(&[("a", UINT)])),
+    format!("0a0c000000020161{U1}016203"),
+    false,
+    rejected(&tuple_type(&[("a", UINT)]), 6)
+)]
+fn test_typed_deserialization_of_nested_values(
+    #[case] expected_type: TypeSignature,
+    #[case] hex: String,
+    #[case] sanitize: bool,
+    #[case] want: Result<String, (SerializationError, u64)>,
+) {
+    let want = match want {
+        Ok(value) => (Ok(value), hex.len() as u64 / 2),
+        Err((error, bytes_read)) => (Err(error), bytes_read),
+    };
+    assert_eq!(decode_typed(&hex, &expected_type, sanitize), want);
+}
+
+/// Input that ends inside an optional or response is an I/O error, not a
+/// type mismatch.
+#[rstest]
+#[case::after_some("0a")]
+#[case::after_ok("0a07")]
+#[case::after_err("0a08")]
+fn test_typed_deserialization_truncated_in_wrapper(#[case] hex: &str) {
+    let expected_type = optional_type(response_type(BOOL, optional_type(BOOL)));
+    match decode_typed(hex, &expected_type, false).0 {
+        Err(SerializationError::IOError(e)) => {
+            assert_eq!(e.err.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        other => panic!("expected IOError(UnexpectedEof), got {other:?}"),
+    }
+}
+
+fn ok_type(inner: TypeSignature) -> TypeSignature {
+    response_type(inner, BOOL)
+}
+
+fn err_type(inner: TypeSignature) -> TypeSignature {
+    response_type(BOOL, inner)
+}
+
+/// `some`, `ok` and `err` each count toward the deserializer's depth limit.
+#[rstest]
+#[case::some_at_limit(optional_type, "0a", 15, false, true)]
+#[case::some_over_limit(optional_type, "0a", 16, false, false)]
+#[case::ok_at_limit(ok_type, "07", 15, false, true)]
+#[case::ok_over_limit(ok_type, "07", 16, false, false)]
+#[case::err_at_limit(err_type, "08", 15, false, true)]
+#[case::err_over_limit(err_type, "08", 16, false, false)]
+#[case::some_at_limit_sanitized(optional_type, "0a", 31, true, true)]
+fn test_typed_deserialization_depth_counts_wrappers(
+    #[case] wrap: fn(TypeSignature) -> TypeSignature,
+    #[case] prefix: &str,
+    #[case] depth: usize,
+    #[case] sanitize: bool,
+    #[case] accepted: bool,
+) {
+    let expected_type = (0..depth).fold(UINT, |inner, _| wrap(inner));
+    let hex = format!("{}{U1}", prefix.repeat(depth));
+    let result = Value::try_deserialize_hex(&hex, &expected_type, sanitize);
+    if accepted {
+        assert_eq!(result.unwrap().serialize_to_hex().unwrap(), hex);
+    } else {
+        assert_eq!(result, Err(ClarityTypeError::TypeSignatureTooDeep.into()));
+    }
+}
+
+/// Lists decoded against an expected type carry that type, empty or not.
+#[test]
+fn test_typed_deserialization_lists_keep_expected_type() {
+    let expected_type = list_type(optional_type(list_type(UINT, 5)), 2);
+    let hex = format!("0b000000020a0b00000001{U1}0a0b00000000");
+    let value = Value::try_deserialize_hex(&hex, &expected_type, false).unwrap();
+    assert_eq!(value.to_string(), "((some (u1)) (some ()))");
+    assert_eq!(type_of(&value), expected_type);
+    for item in value.expect_list().unwrap() {
+        let inner_list = item.expect_optional().unwrap().unwrap();
+        assert_eq!(type_of(&inner_list), list_type(UINT, 5));
+    }
+}

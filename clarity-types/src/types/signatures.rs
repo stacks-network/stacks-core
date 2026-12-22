@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
@@ -601,16 +602,15 @@ impl TypeSignature {
     }
 
     fn admits_type_v2_1(&self, other: &TypeSignature) -> Result<bool, ClarityTypeError> {
-        let other = match other.concretize() {
-            Ok(other) => other,
-            Err(_) => {
-                return Ok(false);
-            }
+        // Borrowed where possible: this runs at every level of the type.
+        let Ok(other) = other.concretize_borrowed() else {
+            return Ok(false);
         };
+        let other = other.as_ref();
 
         match self {
             SequenceType(SequenceSubtype::ListType(my_list_type)) => {
-                if let SequenceType(SequenceSubtype::ListType(other_list_type)) = &other {
+                if let SequenceType(SequenceSubtype::ListType(other_list_type)) = other {
                     if other_list_type.max_len == 0 {
                         // if other is an empty list, a list type should always admit.
                         Ok(true)
@@ -626,7 +626,7 @@ impl TypeSignature {
                 }
             }
             SequenceType(SequenceSubtype::BufferType(my_len)) => {
-                if let SequenceType(SequenceSubtype::BufferType(other_len)) = &other {
+                if let SequenceType(SequenceSubtype::BufferType(other_len)) = other {
                     Ok(my_len.0 >= other_len.0)
                 } else {
                     Ok(false)
@@ -634,7 +634,7 @@ impl TypeSignature {
             }
             SequenceType(SequenceSubtype::StringType(StringSubtype::ASCII(len))) => {
                 if let SequenceType(SequenceSubtype::StringType(StringSubtype::ASCII(other_len))) =
-                    &other
+                    other
                 {
                     Ok(len.0 >= other_len.0)
                 } else {
@@ -643,7 +643,7 @@ impl TypeSignature {
             }
             SequenceType(SequenceSubtype::StringType(StringSubtype::UTF8(len))) => {
                 if let SequenceType(SequenceSubtype::StringType(StringSubtype::UTF8(other_len))) =
-                    &other
+                    other
                 {
                     Ok(len.0 >= other_len.0)
                 } else {
@@ -651,7 +651,7 @@ impl TypeSignature {
                 }
             }
             OptionalType(my_inner_type) => {
-                if let OptionalType(other_inner_type) = &other {
+                if let OptionalType(other_inner_type) = other {
                     // Option types will always admit a "NoType" OptionalType -- which
                     //   can only be a None
                     if other_inner_type.is_no_type() {
@@ -664,7 +664,7 @@ impl TypeSignature {
                 }
             }
             ResponseType(my_inner_type) => {
-                if let ResponseType(other_inner_type) = &other {
+                if let ResponseType(other_inner_type) = other {
                     // ResponseTypes admit according to the following rule:
                     //   if other.ErrType is NoType, and other.OkType admits => admit
                     //   if other.OkType is NoType, and other.ErrType admits => admit
@@ -683,14 +683,14 @@ impl TypeSignature {
                 }
             }
             TupleType(tuple_sig) => {
-                if let TupleType(other_tuple_sig) = &other {
+                if let TupleType(other_tuple_sig) = other {
                     tuple_sig.admits(&StacksEpochId::Epoch21, other_tuple_sig)
                 } else {
                     Ok(false)
                 }
             }
             NoType => Err(ClarityTypeError::CouldNotDetermineType),
-            _ => Ok(&other == self),
+            _ => Ok(other == self),
         }
     }
 
@@ -757,6 +757,11 @@ impl TypeSignature {
     /// `ListUnionType` and the `CallableType` variant for a `principal.
     /// This method turns these "temporary" types into actual types.
     pub fn concretize(&self) -> Result<TypeSignature, ClarityTypeError> {
+        self.concretize_borrowed().map(Cow::into_owned)
+    }
+
+    /// Like [`Self::concretize`], but borrows `self` when it is already concrete.
+    fn concretize_borrowed(&self) -> Result<Cow<'_, TypeSignature>, ClarityTypeError> {
         match self {
             ListUnionType(types) => {
                 let mut is_trait = None;
@@ -786,13 +791,17 @@ impl TypeSignature {
                     }
                 }
                 if let Some(t) = is_trait {
-                    Ok(TypeSignature::CallableType(CallableSubtype::Trait(t)))
+                    Ok(Cow::Owned(TypeSignature::CallableType(
+                        CallableSubtype::Trait(t),
+                    )))
                 } else {
-                    Ok(TypeSignature::PrincipalType)
+                    Ok(Cow::Owned(TypeSignature::PrincipalType))
                 }
             }
-            CallableType(CallableSubtype::Principal(_)) => Ok(TypeSignature::PrincipalType),
-            _ => Ok(self.clone()),
+            CallableType(CallableSubtype::Principal(_)) => {
+                Ok(Cow::Owned(TypeSignature::PrincipalType))
+            }
+            _ => Ok(Cow::Borrowed(self)),
         }
     }
 }

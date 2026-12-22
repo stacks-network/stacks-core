@@ -1,0 +1,1 @@
+Reduced allocations when deserializing Clarity values against an expected type and when checking that one type admits another: both now borrow the types instead of copying them.
