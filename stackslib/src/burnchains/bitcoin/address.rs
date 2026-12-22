@@ -34,7 +34,7 @@ use crate::chainstate::stacks::{
 /// Error building a Bitcoin address from its parts or from its string encoding
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum Error {
-    /// Wrong number of bytes for constructing an address
+    /// The input does not encode a valid address
     InvalidByteSequence,
 }
 
