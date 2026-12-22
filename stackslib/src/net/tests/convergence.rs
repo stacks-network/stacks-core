@@ -27,6 +27,7 @@ use rand::thread_rng;
 use crate::core::PEER_VERSION_TESTNET;
 use crate::net::db::*;
 use crate::net::test::*;
+use crate::net::transport::memory::MemoryNetwork;
 use crate::net::*;
 use crate::util_lib::test::*;
 
@@ -104,6 +105,59 @@ fn setup_peer_config(
     }
 
     conf
+}
+
+/// Like `setup_peer_config()`, but the peer's p2p traffic goes over `net` instead of TCP.  Its p2p
+/// "port" is only its address in `net`, so it can't collide with anything, and it doesn't use up a
+/// file descriptor per connection.  The HTTP server still binds a real port, picked by the OS.
+fn setup_memory_peer_config(
+    i: usize,
+    net: &MemoryNetwork,
+    neighbor_count: usize,
+    peer_count: usize,
+) -> TestPeerConfig {
+    let mut conf = setup_peer_config(i, 20000, neighbor_count, peer_count);
+    conf.memory_network = Some(net.clone());
+    conf.http_port = 0;
+    conf
+}
+
+/// Configs for `peer_count` peers built by `setup_memory_peer_config()`, all on one new in-memory
+/// network.
+fn memory_peer_configs(peer_count: usize, neighbor_count: usize) -> Vec<TestPeerConfig> {
+    let net = MemoryNetwork::new();
+    (0..peer_count)
+        .map(|i| setup_memory_peer_config(i, &net, neighbor_count, peer_count))
+        .collect()
+}
+
+/// Same as `test_walk_line_15_plain`, but over an in-memory network.  It needs no fixed ports and
+/// no `ulimit` change, so it runs by default.
+#[test]
+fn test_walk_line_15_plain_in_memory() {
+    with_timeout(600, || {
+        let mut peer_configs = memory_peer_configs(15, 3);
+        test_walk_line(&mut peer_configs);
+    })
+}
+
+/// Same as `test_walk_ring_15_plain`, but over an in-memory network.
+#[test]
+fn test_walk_ring_15_plain_in_memory() {
+    with_timeout(600, || {
+        let mut peer_configs = memory_peer_configs(15, 3);
+        test_walk_ring(&mut peer_configs);
+    })
+}
+
+/// A ring of 50 peers.  Over TCP, this would need 100 fixed ports and a raised `ulimit`.
+#[test]
+#[ignore]
+fn test_walk_ring_50_plain_in_memory() {
+    with_timeout(1800, || {
+        let mut peer_configs = memory_peer_configs(50, 3);
+        test_walk_ring(&mut peer_configs);
+    })
 }
 
 /// Arrange 15 peers into a ring topology, and verify that each peer learns of each other peer over

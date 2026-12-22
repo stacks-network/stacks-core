@@ -2383,6 +2383,7 @@ pub mod test {
     use crate::net::db::*;
     use crate::net::relay::*;
     use crate::net::stackerdb::{StackerDBSync, StackerDBs};
+    use crate::net::transport::memory::{MemoryNetwork, MemoryTransport};
     use crate::net::Error as net_error;
     use crate::util_lib::strings::*;
 
@@ -2796,6 +2797,9 @@ pub mod test {
         pub stacker_db_configs: Vec<Option<StackerDBConfig>>,
         /// What services should this peer support?
         pub services: u16,
+        /// If set, carry p2p traffic over this in-memory network instead of TCP.  `server_port`
+        /// is then just this peer's address in the network, and no p2p socket is opened.
+        pub memory_network: Option<MemoryNetwork>,
     }
 
     impl Default for TestPeerConfig {
@@ -2823,6 +2827,7 @@ pub mod test {
                 services: (ServiceFlags::RELAY as u16)
                     | (ServiceFlags::RPC as u16)
                     | (ServiceFlags::STACKERDB as u16),
+                memory_network: None,
             }
         }
     }
@@ -3139,6 +3144,9 @@ pub mod test {
                 epochs,
             );
             peer_network.set_stacker_db_configs(config.get_stacker_db_configs());
+            if let Some(memory_network) = config.memory_network.as_ref() {
+                peer_network.set_transport(Box::new(MemoryTransport::new(memory_network.clone())));
+            }
 
             peer_network.bind(&local_addr, &http_local_addr).unwrap();
             let relayer = Relayer::from_p2p(&mut peer_network, relayer_stacker_dbs);
