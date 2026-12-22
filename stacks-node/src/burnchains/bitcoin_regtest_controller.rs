@@ -35,13 +35,14 @@ use stacks_common::util::hash::Hash160;
 use stacks_common::util::secp256k1::Secp256k1PublicKey;
 use stacks_common::util::sleep_ms;
 use stackslib::burnchains::bitcoin::address::{
-    BitcoinAddress, LegacyBitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
+    BitcoinAddress, Error as BitcoinAddressError, LegacyBitcoinAddress, LegacyBitcoinAddressType,
+    SegwitBitcoinAddress,
 };
 use stackslib::burnchains::bitcoin::indexer::{
     BitcoinIndexer, BitcoinIndexerConfig, BitcoinIndexerRuntime,
 };
 use stackslib::burnchains::bitcoin::spv::SpvClient;
-use stackslib::burnchains::bitcoin::{BitcoinNetworkType, Error as btc_error};
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
 use stackslib::burnchains::db::BurnchainDB;
 use stackslib::burnchains::indexer::BurnchainIndexer;
 use stackslib::burnchains::{
@@ -375,7 +376,7 @@ pub enum BitcoinRegtestControllerError {
     Rpc(#[from] BitcoinRpcClientError),
     /// Error related to invalid or malformed [`Secp256k1PublicKey`].
     #[error("Invalid public key: {0}")]
-    InvalidPublicKey(btc_error),
+    InvalidPublicKey(BitcoinAddressError),
     /// A descriptor import was rejected by the bitcoin node.
     #[error("Importing descriptor failed: {0}")]
     ImportDescriptors(String),
