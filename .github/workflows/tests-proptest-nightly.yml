@@ -39,6 +39,9 @@ defaults:
     shell: bash
 
 # Set default permissions
+permissions:
+  contents: read
+
 concurrency:
   group: proptest-nightly-${{ github.ref }}
   cancel-in-progress: true
@@ -73,6 +76,9 @@ jobs:
       - check-ci
     if: needs.check-ci.outputs.enabled == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      actions: read     # required to list and download the regression artifact
+      contents: read    # required for checkout
     steps:
       # Compute env variables depending on the workflow trigger (schedule vs dispatch)
       - name: Prepare env
