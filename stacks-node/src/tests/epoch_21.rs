@@ -19,29 +19,6 @@ use std::{env, thread};
 use ::core::str;
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
 use clarity::vm::{execute_with_parameters as execute, ClarityVersion, ContractName, Value};
-use stacks::burnchains::bitcoin::address::{
-    BitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
-};
-use stacks::burnchains::bitcoin::BitcoinNetworkType;
-use stacks::burnchains::{Burnchain, PoxConstants, Txid};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::leader_block_commit::{
-    BURN_BLOCK_MINED_AT_MODULUS, OUTPUTS_PER_COMMIT,
-};
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, LeaderBlockCommitOp, PreStxOp, TransferStxOp,
-};
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::miner::{
-    set_mining_spend_amount, signal_mining_blocked, signal_mining_ready,
-};
-use stacks::chainstate::stacks::StacksBlockHeader;
-use stacks::config::{Config, InitialBalance};
-use stacks::core::test_util::make_contract_call;
-use stacks::core::{self, EpochList, BURNCHAIN_TX_SEARCH_WINDOW, STACKS_EPOCH_MAX};
-use stacks::util_lib::boot::boot_code_id;
 use stacks_common::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, StacksAddress, StacksBlockId, VRFSeed,
 };
@@ -49,6 +26,29 @@ use stacks_common::types::PrivateKey;
 use stacks_common::util::hash::{Hash160, Sha256Sum};
 use stacks_common::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
 use stacks_common::util::sleep_ms;
+use stackslib::burnchains::bitcoin::address::{
+    BitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
+};
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::burnchains::{Burnchain, PoxConstants, Txid};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::leader_block_commit::{
+    BURN_BLOCK_MINED_AT_MODULUS, OUTPUTS_PER_COMMIT,
+};
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, LeaderBlockCommitOp, PreStxOp, TransferStxOp,
+};
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::miner::{
+    set_mining_spend_amount, signal_mining_blocked, signal_mining_ready,
+};
+use stackslib::chainstate::stacks::StacksBlockHeader;
+use stackslib::config::{Config, InitialBalance};
+use stackslib::core::test_util::make_contract_call;
+use stackslib::core::{self, EpochList, BURNCHAIN_TX_SEARCH_WINDOW, STACKS_EPOCH_MAX};
+use stackslib::util_lib::boot::boot_code_id;
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
 use crate::burnchains::bitcoin_regtest_controller::UTXO;

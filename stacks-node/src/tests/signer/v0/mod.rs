@@ -35,45 +35,6 @@ use proptest::prelude::Strategy;
 use rand::{thread_rng, Rng};
 use rusqlite::Connection;
 use serde_json::{Map as JsonMap, Value as JsonValue};
-use stacks::address::AddressHashMode;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
-use stacks::chainstate::stacks::address::{PoxAddress, StacksAddressExtensions};
-use stacks::chainstate::stacks::boot::{
-    MINERS_NAME, POX_5_SIGNER_MANAGER_TEST_CONTRACT_SOURCE, SIGNERS_NAME,
-};
-use stacks::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
-use stacks::chainstate::stacks::miner::{TransactionEvent, TransactionSuccessEvent};
-use stacks::chainstate::stacks::{StacksTransaction, TenureChangeCause, TransactionPayload};
-use stacks::codec::StacksMessageCodec;
-use stacks::config::{Config as NeonConfig, EventKeyType, EventObserverConfig};
-use stacks::core::mempool::MemPoolWalkStrategy;
-use stacks::core::test_util::{
-    insert_tx_in_mempool, make_contract_call, make_contract_publish,
-    make_stacks_transfer_serialized,
-};
-use stacks::core::{StacksEpochId, CHAIN_ID_TESTNET, STACKS_EPOCH_MAX};
-use stacks::libstackerdb::StackerDBChunkData;
-use stacks::net::api::getsigner::GetSignerResponse;
-use stacks::net::api::postblock_proposal::{
-    BlockValidateResponse, ValidateRejectCode, TEST_VALIDATE_DELAY_DURATION_SECS,
-    TEST_VALIDATE_STALL,
-};
-use stacks::net::api::poststackerdbchunk::StackerDBErrorCodes;
-use stacks::net::relay::fault_injection::clear_ignore_block;
-use stacks::types::chainstate::{
-    BlockHeaderHash, StacksAddress, StacksBlockId, StacksPrivateKey, StacksPublicKey,
-};
-use stacks::types::{PrivateKey, PublicKey};
-use stacks::util::get_epoch_time_secs;
-use stacks::util::hash::{hex_bytes, Hash160, MerkleHashFunc, Sha512Trunc256Sum};
-use stacks::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
-use stacks::util_lib::boot::boot_code_id;
-use stacks::util_lib::signed_structured_data::pox4::{
-    make_pox_4_signer_key_signature, Pox4SignatureTopic,
-};
 use stacks_common::bitvec::BitVec;
 use stacks_common::util::sleep_ms;
 use stacks_signer::chainstate::v1::SortitionsView;
@@ -90,6 +51,45 @@ use stacks_signer::v0::tests::{
     TEST_STALL_BLOCK_RESPONSE, TEST_STALL_BLOCK_VALIDATION_SUBMISSION,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::address::AddressHashMode;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
+use stackslib::chainstate::stacks::address::{PoxAddress, StacksAddressExtensions};
+use stackslib::chainstate::stacks::boot::{
+    MINERS_NAME, POX_5_SIGNER_MANAGER_TEST_CONTRACT_SOURCE, SIGNERS_NAME,
+};
+use stackslib::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
+use stackslib::chainstate::stacks::miner::{TransactionEvent, TransactionSuccessEvent};
+use stackslib::chainstate::stacks::{StacksTransaction, TenureChangeCause, TransactionPayload};
+use stackslib::codec::StacksMessageCodec;
+use stackslib::config::{Config as NeonConfig, EventKeyType, EventObserverConfig};
+use stackslib::core::mempool::MemPoolWalkStrategy;
+use stackslib::core::test_util::{
+    insert_tx_in_mempool, make_contract_call, make_contract_publish,
+    make_stacks_transfer_serialized,
+};
+use stackslib::core::{StacksEpochId, CHAIN_ID_TESTNET, STACKS_EPOCH_MAX};
+use stackslib::libstackerdb::StackerDBChunkData;
+use stackslib::net::api::getsigner::GetSignerResponse;
+use stackslib::net::api::postblock_proposal::{
+    BlockValidateResponse, ValidateRejectCode, TEST_VALIDATE_DELAY_DURATION_SECS,
+    TEST_VALIDATE_STALL,
+};
+use stackslib::net::api::poststackerdbchunk::StackerDBErrorCodes;
+use stackslib::net::relay::fault_injection::clear_ignore_block;
+use stackslib::types::chainstate::{
+    BlockHeaderHash, StacksAddress, StacksBlockId, StacksPrivateKey, StacksPublicKey,
+};
+use stackslib::types::{PrivateKey, PublicKey};
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::hash::{hex_bytes, Hash160, MerkleHashFunc, Sha512Trunc256Sum};
+use stackslib::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
+use stackslib::util_lib::boot::boot_code_id;
+use stackslib::util_lib::signed_structured_data::pox4::{
+    make_pox_4_signer_key_signature, Pox4SignatureTopic,
+};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -532,7 +532,7 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
             let auth_id: u128 = u128::try_from(i).unwrap();
             let signer_pk = StacksPublicKey::from_private(signer_sk);
             let sig =
-                stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+                stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
                     principal, auth_id, chain_id, signer_sk,
                 )
                 .expect("failed to construct pox-5 signer-grant signature");
@@ -1566,7 +1566,7 @@ impl MultipleMinerTest {
             let auth_id: u128 = u128::try_from(i).unwrap();
             let signer_pk = StacksPublicKey::from_private(signer_sk);
             let sig =
-                stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+                stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
                     principal, auth_id, chain_id, signer_sk,
                 )
                 .expect("failed to construct pox-5 signer-grant signature");

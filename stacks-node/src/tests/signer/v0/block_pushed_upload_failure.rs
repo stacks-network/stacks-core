@@ -17,11 +17,11 @@ use std::env;
 
 use clarity::vm::types::PrincipalData;
 use libsigner::v0::messages::{BlockResponse, SignerMessage};
-use stacks::core::test_util::{make_stacks_transfer_serialized, to_addr};
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_signer::v0::tests::TEST_SKIP_BLOCK_BROADCAST;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::core::test_util::{make_stacks_transfer_serialized, to_addr};
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

@@ -16,12 +16,12 @@ use std::env;
 use std::time::{Duration, Instant};
 
 use libsigner::v0::messages::RejectReason;
-use stacks::types::chainstate::StacksPublicKey;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_REJECT_ALL_BLOCK_PROPOSAL,
     TEST_REJECT_ALL_BLOCK_PROPOSAL_REASON,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::types::chainstate::StacksPublicKey;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};

@@ -21,20 +21,6 @@ use std::{env, thread};
 use clarity::vm::types::PrincipalData;
 use libsigner::v0::messages::{BlockResponse, RejectReason};
 use libsigner::v0::signer_state::MinerState;
-use stacks::burnchains::Txid;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::LeaderBlockCommitOp;
-use stacks::chainstate::nakamoto::NakamotoChainState;
-use stacks::chainstate::stacks::db::{StacksBlockHeaderTypes, StacksChainState, StacksHeaderInfo};
-use stacks::chainstate::stacks::TenureChangeCause;
-use stacks::codec::StacksMessageCodec;
-use stacks::core::test_util::{make_stacks_transfer_serialized, to_addr};
-use stacks::core::StacksEpochId;
-use stacks::net::relay::fault_injection::set_ignore_block;
-use stacks::types::chainstate::{ConsensusHash, StacksAddress, StacksPublicKey};
-use stacks::types::PublicKey;
-use stacks::util::hash::{Hash160, Sha512Trunc256Sum};
-use stacks::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
 use stacks_common::types::chainstate::TrieHash;
 use stacks_common::util::sleep_ms;
 use stacks_signer::signerdb::{BlockState, ReorgPermit, SignerDb};
@@ -45,6 +31,22 @@ use stacks_signer::v0::tests::{
     TEST_SKIP_BLOCK_BROADCAST,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::burnchains::Txid;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::LeaderBlockCommitOp;
+use stackslib::chainstate::nakamoto::NakamotoChainState;
+use stackslib::chainstate::stacks::db::{
+    StacksBlockHeaderTypes, StacksChainState, StacksHeaderInfo,
+};
+use stackslib::chainstate::stacks::TenureChangeCause;
+use stackslib::codec::StacksMessageCodec;
+use stackslib::core::test_util::{make_stacks_transfer_serialized, to_addr};
+use stackslib::core::StacksEpochId;
+use stackslib::net::relay::fault_injection::set_ignore_block;
+use stackslib::types::chainstate::{ConsensusHash, StacksAddress, StacksPublicKey};
+use stackslib::types::PublicKey;
+use stackslib::util::hash::{Hash160, Sha512Trunc256Sum};
+use stackslib::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
 use tracing_subscriber::{fmt, EnvFilter};
 
 use super::{SignerTest, *};
@@ -2042,7 +2044,7 @@ fn bitcoind_forking_test() {
         let unconfirmed_tx_opreturn_bytes = unconfirmed_tx.output[0].script_pubkey.as_bytes();
         info!(
             "Unconfirmed tx bytes: {}",
-            stacks::util::hash::to_hex(unconfirmed_tx_opreturn_bytes)
+            stackslib::util::hash::to_hex(unconfirmed_tx_opreturn_bytes)
         );
         let data = LeaderBlockCommitOp::parse_data(
             &unconfirmed_tx_opreturn_bytes[unconfirmed_tx_opreturn_bytes.len() - 77..],
@@ -5190,7 +5192,7 @@ fn btc_fork_on_midtenure_accept() {
         let unconfirmed_tx_opreturn_bytes = unconfirmed_tx.output[0].script_pubkey.as_bytes();
         info!(
             "Unconfirmed tx bytes: {}",
-            stacks::util::hash::to_hex(unconfirmed_tx_opreturn_bytes)
+            stackslib::util::hash::to_hex(unconfirmed_tx_opreturn_bytes)
         );
         let data = LeaderBlockCommitOp::parse_data(
             &unconfirmed_tx_opreturn_bytes[unconfirmed_tx_opreturn_bytes.len() - 77..],

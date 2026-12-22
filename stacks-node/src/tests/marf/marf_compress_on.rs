@@ -22,8 +22,8 @@ pub mod utils {
     use std::{env, slice, thread};
 
     use clarity::vm::types::PrincipalData;
-    use stacks::chainstate::nakamoto::test_signers::TestSigners;
-    use stacks::util::secp256k1::Secp256k1PrivateKey;
+    use stackslib::chainstate::nakamoto::test_signers::TestSigners;
+    use stackslib::util::secp256k1::Secp256k1PrivateKey;
 
     use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
     use crate::neon::Counters;

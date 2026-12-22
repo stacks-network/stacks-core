@@ -31,61 +31,6 @@ use clarity::vm::{
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
-use stacks::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
-use stacks::burnchains::bitcoin::spv::SpvClient;
-use stacks::burnchains::bitcoin::BitcoinNetworkType;
-use stacks::burnchains::burnchain::TEST_DOWNLOAD_ERROR_ON_REORG;
-use stacks::burnchains::db::BurnchainDB;
-use stacks::burnchains::{Address, Burnchain, PoxConstants, Txid};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, DelegateStxOp, PreStxOp, StackStxOp, TransferStxOp,
-    VoteForAggregateKeyOp,
-};
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::boot::POX_4_NAME;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::miner::{
-    TransactionErrorEvent, TransactionEvent, TransactionSuccessEvent,
-};
-use stacks::chainstate::stacks::{
-    StacksBlock, StacksBlockHeader, StacksMicroblock, StacksPrivateKey, StacksPublicKey,
-    StacksTransaction, TenureChangeCause, TransactionContractCall, TransactionPayload,
-};
-use stacks::codec::StacksMessageCodec;
-use stacks::config::{EventKeyType, EventObserverConfig, FeeEstimatorName, InitialBalance};
-use stacks::core::mempool::{MemPoolWalkStrategy, MemPoolWalkTxTypes};
-use stacks::core::test_util::{
-    make_contract_call, make_contract_publish, make_contract_publish_microblock_only,
-    make_microblock, make_stacks_transfer_mblock_only, make_stacks_transfer_serialized, to_addr,
-};
-use stacks::core::{
-    self, EpochList, StacksEpoch, StacksEpochId, BLOCK_LIMIT_MAINNET_20, BLOCK_LIMIT_MAINNET_205,
-    BLOCK_LIMIT_MAINNET_21, BLOCK_LIMIT_REGTEST_20, CHAIN_ID_TESTNET, PEER_VERSION_EPOCH_1_0,
-    PEER_VERSION_EPOCH_2_0, PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1,
-    PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4, PEER_VERSION_EPOCH_2_5,
-    PEER_VERSION_TESTNET,
-};
-use stacks::net::api::getaccount::AccountEntryResponse;
-use stacks::net::api::getcontractsrc::ContractSrcResponse;
-use stacks::net::api::gethealth::RPCGetHealthResponse;
-use stacks::net::api::getinfo::RPCPeerInfoData;
-use stacks::net::api::getpoxinfo::RPCPoxInfoData;
-use stacks::net::api::getsortition::SortitionInfo;
-use stacks::net::api::gettransaction_unconfirmed::UnconfirmedTransactionResponse;
-use stacks::net::api::postfeerate::RPCFeeEstimateResponse;
-use stacks::net::api::posttransaction::PostTransactionRequestBody;
-use stacks::net::atlas::{
-    AtlasConfig, AtlasDB, GetAttachmentResponse, GetAttachmentsInvResponse,
-    MAX_ATTACHMENT_INV_PAGES_PER_REQUEST,
-};
-use stacks::util_lib::boot::{boot_code_addr, boot_code_id};
-use stacks::util_lib::db::{query_row_columns, query_rows, u64_to_sql};
-use stacks::util_lib::signed_structured_data::pox4::{
-    make_pox_4_signer_key_signature, Pox4SignatureTopic,
-};
 use stacks_common::address::AddressHashMode;
 use stacks_common::deps_common::bitcoin::network::serialize::BitcoinHash as _;
 use stacks_common::types::chainstate::{
@@ -96,6 +41,61 @@ use stacks_common::util::hash::{bytes_to_hex, hex_bytes, to_hex, Hash160};
 use stacks_common::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
 use stacks_common::util::{get_epoch_time_ms, get_epoch_time_secs, sleep_ms};
 use stacks_inspect;
+use stackslib::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
+use stackslib::burnchains::bitcoin::spv::SpvClient;
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::burnchains::burnchain::TEST_DOWNLOAD_ERROR_ON_REORG;
+use stackslib::burnchains::db::BurnchainDB;
+use stackslib::burnchains::{Address, Burnchain, PoxConstants, Txid};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, DelegateStxOp, PreStxOp, StackStxOp, TransferStxOp,
+    VoteForAggregateKeyOp,
+};
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::boot::POX_4_NAME;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::miner::{
+    TransactionErrorEvent, TransactionEvent, TransactionSuccessEvent,
+};
+use stackslib::chainstate::stacks::{
+    StacksBlock, StacksBlockHeader, StacksMicroblock, StacksPrivateKey, StacksPublicKey,
+    StacksTransaction, TenureChangeCause, TransactionContractCall, TransactionPayload,
+};
+use stackslib::codec::StacksMessageCodec;
+use stackslib::config::{EventKeyType, EventObserverConfig, FeeEstimatorName, InitialBalance};
+use stackslib::core::mempool::{MemPoolWalkStrategy, MemPoolWalkTxTypes};
+use stackslib::core::test_util::{
+    make_contract_call, make_contract_publish, make_contract_publish_microblock_only,
+    make_microblock, make_stacks_transfer_mblock_only, make_stacks_transfer_serialized, to_addr,
+};
+use stackslib::core::{
+    self, EpochList, StacksEpoch, StacksEpochId, BLOCK_LIMIT_MAINNET_20, BLOCK_LIMIT_MAINNET_205,
+    BLOCK_LIMIT_MAINNET_21, BLOCK_LIMIT_REGTEST_20, CHAIN_ID_TESTNET, PEER_VERSION_EPOCH_1_0,
+    PEER_VERSION_EPOCH_2_0, PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1,
+    PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4, PEER_VERSION_EPOCH_2_5,
+    PEER_VERSION_TESTNET,
+};
+use stackslib::net::api::getaccount::AccountEntryResponse;
+use stackslib::net::api::getcontractsrc::ContractSrcResponse;
+use stackslib::net::api::gethealth::RPCGetHealthResponse;
+use stackslib::net::api::getinfo::RPCPeerInfoData;
+use stackslib::net::api::getpoxinfo::RPCPoxInfoData;
+use stackslib::net::api::getsortition::SortitionInfo;
+use stackslib::net::api::gettransaction_unconfirmed::UnconfirmedTransactionResponse;
+use stackslib::net::api::postfeerate::RPCFeeEstimateResponse;
+use stackslib::net::api::posttransaction::PostTransactionRequestBody;
+use stackslib::net::atlas::{
+    AtlasConfig, AtlasDB, GetAttachmentResponse, GetAttachmentsInvResponse,
+    MAX_ATTACHMENT_INV_PAGES_PER_REQUEST,
+};
+use stackslib::util_lib::boot::{boot_code_addr, boot_code_id};
+use stackslib::util_lib::db::{query_row_columns, query_rows, u64_to_sql};
+use stackslib::util_lib::signed_structured_data::pox4::{
+    make_pox_4_signer_key_signature, Pox4SignatureTopic,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -294,14 +294,14 @@ pub mod test_observer {
     use std::sync::Mutex;
     use std::thread;
 
-    use stacks::chainstate::stacks::boot::RewardSet;
-    use stacks::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
-    use stacks::chainstate::stacks::StacksTransaction;
-    use stacks::codec::StacksMessageCodec;
-    use stacks::config::{EventKeyType, EventObserverConfig};
-    use stacks::net::api::postblock_proposal::BlockValidateResponse;
-    use stacks::util::hash::hex_bytes;
     use stacks_common::types::chainstate::StacksBlockId;
+    use stackslib::chainstate::stacks::boot::RewardSet;
+    use stackslib::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
+    use stackslib::chainstate::stacks::StacksTransaction;
+    use stackslib::codec::StacksMessageCodec;
+    use stackslib::config::{EventKeyType, EventObserverConfig};
+    use stackslib::net::api::postblock_proposal::BlockValidateResponse;
+    use stackslib::util::hash::hex_bytes;
     use tokio;
     use warp::{self, Filter};
 

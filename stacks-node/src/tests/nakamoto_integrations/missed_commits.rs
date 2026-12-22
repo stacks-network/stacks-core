@@ -18,14 +18,14 @@ use std::thread::JoinHandle;
 use std::{env, slice, thread};
 
 use clarity::vm::types::PrincipalData;
-use stacks::burnchains::Txid;
-use stacks::chainstate::burn::operations::leader_block_commit::BURN_BLOCK_MINED_AT_MODULUS;
-use stacks::chainstate::burn::operations::LeaderBlockCommitOp;
-use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::chainstate::nakamoto::test_signers::TestSigners;
-use stacks::core::PEER_VERSION_TESTNET;
 use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
+use stackslib::burnchains::Txid;
+use stackslib::chainstate::burn::operations::leader_block_commit::BURN_BLOCK_MINED_AT_MODULUS;
+use stackslib::chainstate::burn::operations::LeaderBlockCommitOp;
+use stackslib::chainstate::coordinator::comm::CoordinatorChannels;
+use stackslib::chainstate::nakamoto::test_signers::TestSigners;
+use stackslib::core::PEER_VERSION_TESTNET;
 
 use super::{
     blind_signer, boot_to_epoch_3, naka_neon_integration_conf, next_block_and_mine_commit,

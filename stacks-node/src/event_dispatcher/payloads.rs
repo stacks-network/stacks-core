@@ -18,27 +18,6 @@ use clarity::vm::analysis::contract_interface_builder::ContractInterface;
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::types::Value;
 use serde_json::json;
-use stacks::burnchains::{PoxConstants, Txid};
-use stacks::chainstate::burn::operations::{
-    blockstack_op_extended_deserialize, blockstack_op_extended_serialize_opt,
-    BlockstackOperationType,
-};
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::coordinator::PoxTransactionReward;
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::boot::{
-    NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetData,
-};
-use stacks::chainstate::stacks::db::{StacksBlockHeaderTypes, StacksHeaderInfo};
-use stacks::chainstate::stacks::events::{
-    BoundedErrorString, BurnBlockEvent, BurnBlockEventRewardRecipient, StacksBlockEventData,
-    StacksTransactionEvent, StacksTransactionReceipt, TransactionOrigin,
-};
-use stacks::chainstate::stacks::miner::TransactionEvent;
-use stacks::chainstate::stacks::{StacksTransaction, TransactionPayload};
-use stacks::net::atlas::{Attachment, AttachmentInstance};
-use stacks::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, StacksBlockId};
-use stacks::util::hash::{to_hex, to_hex_prefixed};
 use stacks_common::bitvec::BitVec;
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::util::hash::Sha512Trunc256Sum;
@@ -46,6 +25,27 @@ use stacks_common::util::secp256k1::MessageSignature;
 use stacks_common::util::serde_serializers::{
     prefix_hex, prefix_hex_codec, prefix_opt_hex, prefix_string_0x,
 };
+use stackslib::burnchains::{PoxConstants, Txid};
+use stackslib::chainstate::burn::operations::{
+    blockstack_op_extended_deserialize, blockstack_op_extended_serialize_opt,
+    BlockstackOperationType,
+};
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::coordinator::PoxTransactionReward;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::boot::{
+    NakamotoSignerEntry, PoxStartCycleInfo, RewardSet, RewardSetData,
+};
+use stackslib::chainstate::stacks::db::{StacksBlockHeaderTypes, StacksHeaderInfo};
+use stackslib::chainstate::stacks::events::{
+    BoundedErrorString, BurnBlockEvent, BurnBlockEventRewardRecipient, StacksBlockEventData,
+    StacksTransactionEvent, StacksTransactionReceipt, TransactionOrigin,
+};
+use stackslib::chainstate::stacks::miner::TransactionEvent;
+use stackslib::chainstate::stacks::{StacksTransaction, TransactionPayload};
+use stackslib::net::atlas::{Attachment, AttachmentInstance};
+use stackslib::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, StacksBlockId};
+use stackslib::util::hash::{to_hex, to_hex_prefixed};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MinedBlockEvent {

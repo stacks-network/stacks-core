@@ -17,9 +17,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use stacks::burnchains::{Burnchain, Error as burnchain_error};
-use stacks::chainstate::burn::BlockSnapshot;
 use stacks_common::util::{get_epoch_time_secs, sleep_ms};
+use stackslib::burnchains::{Burnchain, Error as burnchain_error};
+use stackslib::chainstate::burn::BlockSnapshot;
 
 use crate::Config;
 
