@@ -34,7 +34,52 @@ runs:
   using: "composite"
   steps:
     # Setup the rust toolchain with any requested components and targets.
+    #
+    # The install is attempted up to 3 times: it downloads the toolchain and
+    # components from static.rust-lang.org, and a transient DNS/network failure
+    # there would otherwise fail the whole job. rustup keeps partial downloads,
+    # so a retry resumes rather than starting over.
     - name: Install Rust toolchain
+      id: install
+      continue-on-error: true
+      uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+        target: ${{ inputs.target }}
+        cache: ${{ inputs.cache }}
+        build-warnings: ${{ inputs.build-warnings }}
+
+    - name: Wait Before Install Retry (1)
+      if: steps.install.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Rust toolchain retry::Toolchain install attempt 1 of 3 failed; retrying in 15s"
+        sleep 15
+
+    - name: Install Rust toolchain (Retry 1)
+      id: install-2
+      if: steps.install.outcome == 'failure'
+      continue-on-error: true
+      uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        components: ${{ inputs.components }}
+        target: ${{ inputs.target }}
+        cache: ${{ inputs.cache }}
+        build-warnings: ${{ inputs.build-warnings }}
+
+    - name: Wait Before Install Retry (2)
+      if: steps.install-2.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Rust toolchain retry::Toolchain install attempt 2 of 3 failed; retrying in 45s"
+        sleep 45
+
+    # Final attempt: a failure here fails the job
+    - name: Install Rust toolchain (Retry 2)
+      id: install-3
+      if: steps.install-2.outcome == 'failure'
       uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
       with:
         toolchain: ${{ inputs.toolchain }}

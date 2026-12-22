@@ -1,0 +1,1 @@
+CI: retry the checkout, Rust toolchain install and nextest archive download on transient network failures, keep the nextest archive and the other test artifacts for 7 days so that "Re-run failed jobs" works after the first day, and report an expired archive with an explicit error.

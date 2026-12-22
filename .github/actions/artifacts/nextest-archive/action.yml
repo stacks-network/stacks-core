@@ -13,12 +13,47 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # The download is attempted twice, then fails with an explicit message.
+    # The usual cause of a persistent failure is an expired artifact: "Re-run
+    # failed jobs" does not re-run the (successful) job that created the
+    # archive, so it only works while the artifact is still retained (see
+    # `retention-days` in the create path below).
     - name: Restore Nextest Archive Artifact
+      id: restore
       if: |
         inputs.action == 'restore'
+      continue-on-error: true
       uses: ./.github/wrappers/download-artifact
       with:
         name: "nextest-archive"
+
+    - name: Wait Before Restore Retry
+      if: |
+        inputs.action == 'restore' &&
+        steps.restore.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Nextest archive retry::Downloading the nextest-archive artifact failed; retrying in 15s"
+        sleep 15
+
+    - name: Restore Nextest Archive Artifact (Retry)
+      id: restore-2
+      if: |
+        inputs.action == 'restore' &&
+        steps.restore.outcome == 'failure'
+      continue-on-error: true
+      uses: ./.github/wrappers/download-artifact
+      with:
+        name: "nextest-archive"
+
+    - name: Report Missing Nextest Archive Artifact
+      if: |
+        inputs.action == 'restore' &&
+        steps.restore-2.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error title=Nextest archive unavailable::Could not download the 'nextest-archive' artifact. If this is a re-run of failed jobs, the artifact has most likely expired (it is kept for 7 days): use 'Re-run all jobs' (or push a new commit) so the archive is rebuilt."
+        exit 1
 
     # Install the tool binaries bundled in the artifact (see the staging step
     # in the create path below)
@@ -116,6 +151,12 @@ runs:
           ${{ inputs.archive-file }}
           ci-tools/
         if-no-files-found: error
-        retention-days: 1
+        # "Re-run failed jobs" reuses this archive rather than rebuilding it, so
+        # it must outlive the gap between a failure and the re-run (e.g. a run
+        # that fails on Friday and is re-run on Monday). Keep in sync with the
+        # message in the restore path, and with the retention of the other
+        # artifacts a re-run needs: junit-* and codecov-* (run-tests action),
+        # baseline-node-* and cross-version-bins (_tests-cross-version.yml).
+        retention-days: 7
         compression-level: 9 # 0 (none) - 9 (most)
         overwrite: true  

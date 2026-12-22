@@ -228,7 +228,7 @@ runs:
         name: junit-${{ steps.generate-sanitized-file-name.outputs.file-name }}
         path: junit_${{ steps.generate-sanitized-file-name.outputs.file-name }}.xml
         if-no-files-found: error
-        retention-days: 1
+        retention-days: 7
         compression-level: 9 # 0 (none) - 9 (most)
         overwrite: true
           
@@ -244,6 +244,6 @@ runs:
         name: codecov-${{ steps.generate-sanitized-file-name.outputs.file-name }}
         path: lcov_${{ steps.generate-sanitized-file-name.outputs.file-name }}.info
         if-no-files-found: error
-        retention-days: 1
+        retention-days: 7
         compression-level: 9 # 0 (none) - 9 (most)
         overwrite: true
