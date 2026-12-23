@@ -32,8 +32,22 @@ version = "4.1.1"
 
 [workspace.dependencies]
 # Local dependencies
+clarity = { path = "clarity", default-features = false }
+clarity-cli = { path = "contrib/clarity-cli", default-features = false }
+clarity-types = { path = "clarity-types", default-features = false }
+libsigner = { path = "libsigner" }
+libstackerdb = { path = "libstackerdb" }
+pox-locking = { path = "pox-locking" }
+stacks-codec = { path = "stacks-codec", default-features = false }
+stacks-common = { path = "stacks-common", default-features = false }
+stacks-inspect = { path = "contrib/stacks-inspect", default-features = false }
+stacks-marf = { path = "stacks-marf" }
 stacks-profiler = { path = "stacks-profiler" }
 stacks-profiler-macros = { path = "stacks-profiler-macros" }
+stacks-signer = { path = "stacks-signer" }
+stacks-transactions = { path = "crates/stacks-transactions" }
+stackslib = { path = "stackslib", default-features = false }
+stx-genesis = { path = "stx-genesis" }
 
 # Runtime dependencies
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }

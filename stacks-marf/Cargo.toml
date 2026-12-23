@@ -14,7 +14,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_derive = { workspace = true }
 slog = { workspace = true }
-stacks-common = { path = "../stacks-common", default-features = false, features = ["rusqlite"] }
+stacks-common = { workspace = true, features = ["rusqlite"] }
 
 # `prefetch_file_range` in `file.rs` calls `posix_fadvise` on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -29,7 +29,7 @@ sha2 = { workspace = true }
 [dev-dependencies]
 rstest = { workspace = true }
 rstest_reuse = { workspace = true }
-stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
+stacks-common = { workspace = true, features = ["default", "testing"] }
 stdext = { workspace = true }
 tempfile = { workspace = true, features = ["default"] }
 

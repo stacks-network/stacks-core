@@ -15,11 +15,11 @@ path = "./src/libstackerdb.rs"
 
 [dependencies]
 serde = { workspace = true }
-stacks-common = { path = "../stacks-common" }
-clarity = { path = "../clarity" }
+stacks-common = { workspace = true, features = ["default"] }
+clarity = { workspace = true, features = ["default"] }
 
 [dev-dependencies]
-stacks-common = { path = "../stacks-common", features = ["testing"] }
+stacks-common = { workspace = true, features = ["default", "testing"] }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"), not(any(target_os="windows"))))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

@@ -9,18 +9,18 @@ pico-args = "0.5.0"
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
-stackslib = { package = "stackslib", path = "../stackslib" }
-stacks-marf = { path = "../stacks-marf" }
-stx-genesis = { path = "../stx-genesis"}
+stackslib = { workspace = true, features = ["default"] }
+stacks-marf = { workspace = true }
+stx-genesis = { workspace = true }
 base64 = { workspace = true }
 backtrace = "0.3.77"
 libc = { workspace = true, features = ["default"] }
 slog = { workspace = true }
-clarity = { path = "../clarity" }
-stacks-common = { path = "../stacks-common" }
+clarity = { workspace = true, features = ["default"] }
+stacks-common = { workspace = true, features = ["default"] }
 chrono = { workspace = true, features = ["default"] }
 regex = { workspace = true, features = ["default"] }
-libsigner = { path = "../libsigner" }
+libsigner = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
 rusqlite = { workspace = true }
@@ -34,12 +34,12 @@ tikv-jemallocator = {workspace = true}
 warp = { version = "0.4.3", default-features = false, features = ["server"] }
 tokio = "1.54.1"
 reqwest = {workspace = true}
-clarity = { path = "../clarity", features = ["default", "testing"]}
-stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
-stacks-codec = { path = "../stacks-codec", features = ["testing"] }
-stackslib = { package = "stackslib", path = "../stackslib", features = ["default", "testing"] }
-stacks-signer = { path = "../stacks-signer", features = ["testing"] }
-stacks-inspect = { path = "../contrib/stacks-inspect", default-features = false }
+clarity = { workspace = true, features = ["default", "testing"] }
+stacks-common = { workspace = true, features = ["default", "testing"] }
+stacks-codec = { workspace = true, features = ["default", "testing"] }
+stackslib = { workspace = true, features = ["default", "testing"] }
+stacks-signer = { workspace = true, features = ["testing"] }
+stacks-inspect = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 mutants = { workspace = true }

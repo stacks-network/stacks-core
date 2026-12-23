@@ -15,14 +15,14 @@ name = "libsigner"
 path = "./src/libsigner.rs"
 
 [dependencies]
-clarity = { path = "../clarity" }
+clarity = { workspace = true, features = ["default"] }
 hashbrown = { workspace = true }
-libstackerdb = { path = "../libstackerdb" }
+libstackerdb = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 slog = { workspace = true }
-stacks-common = { path = "../stacks-common" }
-stackslib = { path = "../stackslib"}
+stacks-common = { workspace = true, features = ["default"] }
+stackslib = { workspace = true, features = ["default"] }
 thiserror = { workspace = true }
 tiny_http = { workspace = true }
 
@@ -30,9 +30,9 @@ tiny_http = { workspace = true }
 mutants = { workspace = true }
 rand_core = { workspace = true }
 rand = { workspace = true }
-stacks-common = { path = "../stacks-common", features = ["testing"] }
-clarity = { path = "../clarity", features = ["testing"] }
-stackslib = { path = "../stackslib", features = ["testing"] }
+stacks-common = { workspace = true, features = ["default", "testing"] }
+clarity = { workspace = true, features = ["default", "testing"] }
+stackslib = { workspace = true, features = ["default", "testing"] }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"), not(any(target_os="windows"))))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

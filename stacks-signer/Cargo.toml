@@ -20,18 +20,18 @@ path = "src/main.rs"
 
 [dependencies]
 backon = { version = "1.6.0", default-features = false, features = ["std", "std-blocking-sleep"] }
-clarity = { path = "../clarity" }
+clarity = { workspace = true, features = ["default"] }
 clap = { workspace = true, features = ["env"] }
 hashbrown = { workspace = true }
-libsigner = { path = "../libsigner" }
-libstackerdb = { path = "../libstackerdb" }
+libsigner = { workspace = true }
+libstackerdb = { workspace = true }
 prometheus = { workspace = true, optional = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 slog = { workspace = true }
-stacks-common = { path = "../stacks-common", features = ["rusqlite"] }
-stackslib = { path = "../stackslib" }
+stacks-common = { workspace = true, features = ["default", "rusqlite"] }
+stackslib = { workspace = true, features = ["default"] }
 thiserror = { workspace = true }
 tiny_http = { workspace = true, optional = true }
 toml = { workspace = true }
@@ -42,9 +42,9 @@ url = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
 
 [dev-dependencies]
-clarity = { path = "../clarity", features = ["testing"] }
-stacks-common = { path = "../stacks-common", features = ["testing"] }
-stackslib = { path = "../stackslib", features = ["testing"] }
+clarity = { workspace = true, features = ["default", "testing"] }
+stacks-common = { workspace = true, features = ["default", "testing"] }
+stackslib = { workspace = true, features = ["default", "testing"] }
 num-traits = "0.2.18"
 stdext = { workspace = true }
 rand_core = { workspace = true }
