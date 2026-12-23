@@ -1422,6 +1422,75 @@ pub enum TrieHashCalculationMode {
     All,
 }
 
+/// A resolved trie node keyed by its block and pointer.
+struct ResolvedPatch<T> {
+    /// Confirmed block that owns this record.
+    block: T,
+    /// Exact pointer requested within the block.
+    ptr: TriePtr,
+    /// Reconstructed node with its copy-on-write history.
+    node: TrieNodeType,
+    /// Present only if the read that populated this entry requested the hash.
+    hash: Option<TrieHash>,
+}
+
+/// Most recently used entries come first. Boxing keeps moves cheap for large nodes.
+struct ResolvedPatches<T>(VecDeque<Box<ResolvedPatch<T>>>);
+
+impl<T> Default for ResolvedPatches<T> {
+    /// Start with an empty cache without requiring a default block ID.
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T: MarfTrieId> ResolvedPatches<T> {
+    /// Bound both retained nodes and the linear search on misses.
+    const CAPACITY: usize = 16;
+
+    /// Move a hit to the front and give the caller a copy it can modify.
+    fn get(
+        &mut self,
+        block: &T,
+        ptr: &TriePtr,
+        read_hash: bool,
+    ) -> Option<(TrieNodeType, TrieHash)> {
+        let index = self.0.iter().position(|entry| {
+            &entry.block == block && entry.ptr == *ptr && (!read_hash || entry.hash.is_some())
+        })?;
+        let entry = self.0.remove(index)?;
+
+        // Reads that skip the hash must return zeros even if the cache has it.
+        let hash = if read_hash {
+            entry.hash?
+        } else {
+            TrieHash([0; TRIEHASH_ENCODED_SIZE])
+        };
+
+        let node = entry.node.clone();
+        self.0.push_front(entry);
+
+        Some((node, hash))
+    }
+
+    /// Replace a hashless entry when a later read resolves the hash too.
+    fn put(&mut self, block: &T, ptr: TriePtr, node: &TrieNodeType, hash: Option<TrieHash>) {
+        self.0
+            .retain(|entry| &entry.block != block || entry.ptr != ptr);
+
+        if self.0.len() == Self::CAPACITY {
+            self.0.pop_back();
+        }
+
+        self.0.push_front(Box::new(ResolvedPatch {
+            block: block.clone(),
+            ptr,
+            node: node.clone(),
+            hash,
+        }));
+    }
+}
+
 ///
 ///  TrieStorageConnection is a pointer to an open TrieFileStorage,
 ///    with either a SQLite &Connection (non-mut, so it cannot start a TX)
@@ -1445,6 +1514,9 @@ pub struct TrieStorageConnection<'a, T: MarfTrieId> {
     /// (via `open_unconfirmed()` or `open_block()` when `self.unconfirmed()` is `true`), or used
     /// to create an unconfirmed trie (via `extend_to_unconfirmed_block()`).
     unconfirmed_block_id: Option<u32>,
+
+    /// Resolved patches belong to this connection only. A transaction cannot leak entries on rollback.
+    resolved_patches: ResolvedPatches<T>,
 
     // used in testing in order to short-circuit block-height lookups
     //   when the trie struct is tested outside of marf.rs usage
@@ -1648,6 +1720,7 @@ impl<'a, T: MarfTrieId> ReopenedTrieStorageConnection<'a, T> {
             cache: &mut self.cache,
             hash_calculation_mode: self.hash_calculation_mode,
             unconfirmed_block_id: None,
+            resolved_patches: ResolvedPatches::default(),
             compress: self.compress,
 
             #[cfg(test)]
@@ -1686,6 +1759,7 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
             cache: &mut self.cache,
             hash_calculation_mode: self.hash_calculation_mode,
             unconfirmed_block_id: None,
+            resolved_patches: ResolvedPatches::default(),
             compress: self.compress,
 
             #[cfg(test)]
@@ -1757,6 +1831,7 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
                 hash_calculation_mode: self.hash_calculation_mode,
                 compress: self.compress,
                 unconfirmed_block_id: None,
+                resolved_patches: ResolvedPatches::default(),
 
                 #[cfg(test)]
                 test_genesis_block: &mut self.test_genesis_block,
@@ -2434,6 +2509,7 @@ impl<'a, T: MarfTrieId> TrieStorageTransaction<'a, T> {
         }
 
         debug!("Format TrieFileStorage");
+        self.resolved_patches.0.clear();
 
         // blow away db
         trie_sql::clear_tables(self.sqlite_tx())?;
@@ -2508,6 +2584,12 @@ impl<'a, T: MarfTrieId> TrieStorageTransaction<'a, T> {
 }
 
 impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
+    /// Whether this connection has cached any resolved patches.
+    #[cfg(test)]
+    pub fn has_resolved_patches(&self) -> bool {
+        !self.resolved_patches.0.is_empty()
+    }
+
     pub fn readonly(&self) -> bool {
         self.data.readonly
     }
@@ -3329,10 +3411,36 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
         // some other block
         match self.data.cur_block_id {
             Some(id) => {
-                let (node_inst, node_hash) =
+                // Cache confirmed branches only. Unconfirmed rows can change between reads,
+                // and short-lived connections rarely reuse a node before dropping it.
+                let cacheable = matches!(self.db, SqliteConnection::Tx(_))
+                    && !self.unconfirmed()
+                    && self.unconfirmed_block_id != Some(id)
+                    && clear_ptr.id() != TrieNodeID::Leaf as u8;
+
+                if cacheable {
+                    if let Some(hit) =
+                        self.resolved_patches
+                            .get(&self.data.cur_block, &clear_ptr, read_hash)
+                    {
+                        return Ok(hit);
+                    }
+                }
+
+                let (node, hash) =
                     self.inner_read_patched_persisted_nodetype(id, clear_ptr, read_hash)?;
 
-                Ok((node_inst, node_hash))
+                // Only a node with patches saves reconstruction work on a later read.
+                if cacheable && !node.is_leaf() && !node.get_patches().is_empty() {
+                    self.resolved_patches.put(
+                        &self.data.cur_block,
+                        clear_ptr,
+                        &node,
+                        read_hash.then_some(hash),
+                    );
+                }
+
+                Ok((node, hash))
             }
             None => {
                 debug!("Not found (no file is open)");
@@ -3455,5 +3563,44 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
     #[cfg(test)]
     pub fn transient_data_mut(&mut self) -> &mut TrieStorageTransientData<T> {
         self.data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stacks_common::types::chainstate::{BlockHeaderHash, TrieHash};
+
+    use super::ResolvedPatches;
+    use crate::node::{TrieNode4, TrieNodeID, TrieNodeType, TriePtr};
+
+    /// Check hash availability, fork isolation, and eviction at capacity.
+    #[test]
+    fn resolved_patch_identity_and_eviction() {
+        let mut cache = ResolvedPatches::default();
+        let block = BlockHeaderHash([1; 32]);
+        let node = TrieNodeType::Node4(TrieNode4::new(&[2]));
+        let ptr = TriePtr::new(TrieNodeID::Node4 as u8, 3, 10);
+        let hash = TrieHash([7; 32]);
+
+        // An entry without a hash can only serve reads that skip it.
+        cache.put(&block, ptr, &node, None);
+        assert!(cache.get(&block, &ptr, true).is_none());
+        assert!(cache.get(&block, &ptr, false).is_some());
+
+        // Adding the hash should replace the entry without growing the cache.
+        cache.put(&block, ptr, &node, Some(hash));
+        assert_eq!(cache.0.len(), 1);
+        assert_eq!(cache.get(&block, &ptr, true), Some((node.clone(), hash)));
+        assert_eq!(cache.get(&block, &ptr, false).unwrap().1, TrieHash([0; 32]));
+
+        assert!(cache.get(&BlockHeaderHash([2; 32]), &ptr, true).is_none());
+
+        // Fill the cache with other blocks to evict the original entry.
+        for i in 0..ResolvedPatches::<BlockHeaderHash>::CAPACITY {
+            cache.put(&BlockHeaderHash([i as u8 + 2; 32]), ptr, &node, Some(hash));
+        }
+
+        assert_eq!(cache.0.len(), ResolvedPatches::<BlockHeaderHash>::CAPACITY);
+        assert!(cache.get(&block, &ptr, false).is_none());
     }
 }
