@@ -16,21 +16,21 @@ name = "clarity"
 path = "./src/libclarity.rs"
 
 [dependencies]
-clarity-types = { package = "clarity-types", path = "../clarity-types", default-features = false }
+clarity-types = { workspace = true }
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true, features = ["default"] }
 integer-sqrt = "0.1.3"
 slog = { workspace = true }
-stacks_common = { package = "stacks-common", path = "../stacks-common", default-features = false }
+stacks-common = { workspace = true }
 rstest = { workspace = true, optional = true }
 rstest_reuse = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 
 [dev-dependencies]
 assert-json-diff = { workspace = true }
-clarity-types = { package = "clarity-types", path = "../clarity-types", default-features = false, features = ["testing"] }
+clarity-types = { workspace = true, features = ["testing"] }
 mutants = { workspace = true }
 criterion = { workspace = true, features = ["default"] }
 pinny = { workspace = true }
@@ -38,7 +38,7 @@ proptest = { workspace = true }
 madhouse = { workspace = true }
 rstest = { workspace = true }
 rstest_reuse = { workspace = true }
-stacks_common = { package = "stacks-common", path = "../stacks-common", default-features = false, features = ["testing"] }
+stacks-common = { workspace = true, features = ["testing"] }
 itertools = "0.15.0"
 
 [[bench]]
@@ -71,14 +71,14 @@ serde_stacker = "0.1.14"
 [features]
 default = ["rusqlite"]
 asset-map-json = ["clarity-types/asset-map-json"]
-developer-mode = ["stacks_common/developer-mode", "clarity-types/developer-mode"]
-slog_json = ["stacks_common/slog_json"]
-rusqlite = ["stacks_common/rusqlite", "clarity-types/rusqlite", "dep:rusqlite"]
-testing = ["rusqlite", "rstest", "rstest_reuse", "clarity-types/testing", "stacks_common/testing"]
+developer-mode = ["stacks-common/developer-mode", "clarity-types/developer-mode"]
+slog_json = ["stacks-common/slog_json"]
+rusqlite = ["stacks-common/rusqlite", "clarity-types/rusqlite", "dep:rusqlite"]
+testing = ["rusqlite", "rstest", "rstest_reuse", "clarity-types/testing", "stacks-common/testing"]
 devtools = []
 rollback_value_check = []
 disable-costs = []
-wasm-web = ["stacks_common/wasm-web", "clarity-types/wasm-web"]
+wasm-web = ["stacks-common/wasm-web", "clarity-types/wasm-web"]
 
 [package.metadata.pinny]
 allowed = ["t_prop"]

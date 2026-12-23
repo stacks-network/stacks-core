@@ -5,10 +5,10 @@ edition = "2024"
 
 [dependencies]
 clap = { workspace = true }
-clarity = { path = "../../clarity", default-features = false, features = ["asset-map-json"] }
-stackslib = { package = "stackslib", path = "../../stackslib", default-features = false }
-stacks-marf = { path = "../../stacks-marf" }
-stacks-common = { path = "../../stacks-common", default-features = false }
+clarity = { workspace = true, features = ["asset-map-json"] }
+stackslib = { workspace = true }
+stacks-marf = { workspace = true }
+stacks-common = { workspace = true }
 slog = { workspace = true }
 serde = { workspace = true }
 serde_derive = { workspace = true }
@@ -17,4 +17,4 @@ rand = { workspace = true }
 rusqlite = { workspace = true }
 
 [dev-dependencies]
-stacks-common = { path = "../../stacks-common", default-features = false, features = ["testing"] }
+stacks-common = { workspace = true, features = ["testing"] }

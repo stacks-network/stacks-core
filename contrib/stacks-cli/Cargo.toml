@@ -4,14 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-stackslib = { package = "stackslib", path = "../../stackslib", default-features = false }
-clarity = { path = "../../clarity", default-features = false }
-clarity-cli = { path = "../clarity-cli", default-features = false }
-stacks-codec = { path = "../../stacks-codec" }
-stacks-common = { path = "../../stacks-common", default-features = false }
+stackslib = { workspace = true }
+clarity = { workspace = true }
+clarity-cli = { workspace = true }
+stacks-codec = { workspace = true, features = ["default"] }
+stacks-common = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-stacks-common = { path = "../../stacks-common", default-features = false, features = ["testing"] }
+stacks-common = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

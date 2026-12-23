@@ -4,12 +4,12 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-stackslib = { package = "stackslib", path = "../../stackslib", default-features = false }
-stacks-marf = { path = "../../stacks-marf" }
-clarity = { path = "../../clarity", default-features = false }
-clarity-cli = { path = "../clarity-cli", default-features = false }
-libstackerdb = { path = "../../libstackerdb", default-features = false }
-stacks-common = { path = "../../stacks-common", default-features = false }
+stackslib = { workspace = true }
+stacks-marf = { workspace = true }
+clarity = { workspace = true }
+clarity-cli = { workspace = true }
+libstackerdb = { workspace = true }
+stacks-common = { workspace = true }
 clap = { workspace = true }
 regex = { workspace = true }
 rusqlite = { workspace = true }

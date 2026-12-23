@@ -18,9 +18,9 @@ name = "stacks_transactions"
 path = "src/lib.rs"
 
 [dependencies]
-clarity-types = { package = "clarity-types", path = "../../clarity-types", default-features = false }
-stacks-codec = { package = "stacks-codec", path = "../../stacks-codec", default-features = false }
-stacks-common = { package = "stacks-common", path = "../../stacks-common", default-features = false }
+clarity-types = { workspace = true }
+stacks-codec = { workspace = true }
+stacks-common = { workspace = true }
 
 [dev-dependencies]
 pinny = { workspace = true }
