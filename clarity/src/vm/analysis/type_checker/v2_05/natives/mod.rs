@@ -16,10 +16,13 @@
 
 use stacks_common::types::StacksEpochId;
 
-use super::{TypeChecker, TypingContext, check_argument_count, check_arguments_at_least, no_type};
+use super::{
+    TypeChecker, TypingContext, analysis_typecheck_cost, check_argument_count,
+    check_arguments_at_least, no_type,
+};
 use crate::vm::analysis::errors::{StaticCheckError, StaticCheckErrorKind, SyntaxBindingErrorType};
 use crate::vm::costs::cost_functions::ClarityCostFunction;
-use crate::vm::costs::{analysis_typecheck_cost, runtime_cost};
+use crate::vm::costs::runtime_cost;
 use crate::vm::diagnostic::DiagnosableError;
 use crate::vm::functions::{NativeFunctions, handle_binding_list};
 use crate::vm::types::{

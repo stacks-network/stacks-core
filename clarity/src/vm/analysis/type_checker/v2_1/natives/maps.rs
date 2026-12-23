@@ -20,7 +20,7 @@ use crate::vm::analysis::type_checker::v2_1::{
     StaticCheckError, StaticCheckErrorKind, TypeChecker, TypingContext,
 };
 use crate::vm::costs::cost_functions::ClarityCostFunction;
-use crate::vm::costs::{analysis_typecheck_cost_for_epoch, runtime_cost};
+use crate::vm::costs::{analysis_typecheck_cost, runtime_cost};
 use crate::vm::representations::SymbolicExpression;
 use crate::vm::types::TypeSignature;
 
@@ -52,7 +52,7 @@ pub fn check_special_fetch_entry(
         &mut checker.cost_track,
         value_type.charged_type_size(&checker.epoch)?,
     )?;
-    analysis_typecheck_cost_for_epoch(
+    analysis_typecheck_cost(
         &mut checker.cost_track,
         checker.epoch,
         expected_key_type,
@@ -94,7 +94,7 @@ pub fn check_special_delete_entry(
         &mut checker.cost_track,
         expected_key_type.charged_type_size(&checker.epoch)?,
     )?;
-    analysis_typecheck_cost_for_epoch(
+    analysis_typecheck_cost(
         &mut checker.cost_track,
         checker.epoch,
         expected_key_type,
@@ -141,13 +141,13 @@ fn check_set_or_insert_entry(
         value_type.charged_type_size(&checker.epoch)?,
     )?;
 
-    analysis_typecheck_cost_for_epoch(
+    analysis_typecheck_cost(
         &mut checker.cost_track,
         checker.epoch,
         expected_key_type,
         &key_type,
     )?;
-    analysis_typecheck_cost_for_epoch(
+    analysis_typecheck_cost(
         &mut checker.cost_track,
         checker.epoch,
         expected_value_type,

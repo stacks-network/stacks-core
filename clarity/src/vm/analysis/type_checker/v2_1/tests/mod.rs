@@ -5001,10 +5001,9 @@ fn test_principal_list_analysis_cost(
 }
 
 /// `map`, `filter` and `fold` check list entries against the function's
-/// parameters with the checker's epoch: `TypingContext.epoch` is pinned to
-/// Epoch 2.1 and would charge legacy sizes. Each `body` matches its `twin`
-/// except for those checks, which see a `<trait-a>` entry `trait_checks`
-/// times.
+/// parameters with the checker's epoch, so a trait entry counts its
+/// identifier from 4.1. Each `body` matches its `twin` except for those
+/// checks, which see a `<trait-a>` entry `trait_checks` times.
 #[rstest]
 #[case::map("(map f ts)", "(begin ts (list true true))", 1)]
 #[case::filter("(filter f ts)", "(begin true ts)", 1)]
@@ -5042,14 +5041,35 @@ fn test_sequence_functions_check_entries_for_epoch(
     );
 }
 
-/// The 2.05 type checker and its costs are frozen, so this contract keeps the
+/// The 2.05 type checker and its costs are frozen, so each contract keeps the
 /// analysis cost it has on `main`.
-#[test]
-fn test_epoch2_05_checker_keeps_legacy_type_sizes() {
-    let contract = "(define-trait trait-a ((f (uint) (response bool bool))))
-                    (define-private (pick (t <trait-a>)) t)";
-    let cost = analysis_cost_at(contract, StacksEpochId::Epoch2_05, ClarityVersion::Clarity1);
-    assert_eq!(cost.runtime, 530);
+#[rstest]
+#[case::trait_parameter("(define-private (pick (t <trait-a>)) t)", 530)]
+#[case::function_call(
+    "(define-private (pick (t <trait-a>)) t)
+     (define-private (pass (t <trait-a>)) (pick t))",
+    881
+)]
+#[case::map(
+    "(define-private (f (x int)) x) (define-private (g) (map f (list 1 2)))",
+    992
+)]
+#[case::filter(
+    "(define-private (f (x int)) (> x 0)) (define-private (g) (filter f (list 1 2)))",
+    1244
+)]
+#[case::fold(
+    "(define-private (f (x int) (acc int)) (+ x acc)) (define-private (g) (fold f (list 1 2) 0))",
+    1641
+)]
+fn test_epoch2_05_checker_keeps_legacy_type_sizes(#[case] body: &str, #[case] runtime: u64) {
+    let contract = format!("(define-trait trait-a ((f (uint) (response bool bool)))) {body}");
+    let cost = analysis_cost_at(
+        &contract,
+        StacksEpochId::Epoch2_05,
+        ClarityVersion::Clarity1,
+    );
+    assert_eq!(cost.runtime, runtime);
 }
 
 /// Checking an argument against a trait parameter charges the trait's type
