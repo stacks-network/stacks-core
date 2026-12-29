@@ -27,14 +27,14 @@
 use std::assert_matches;
 
 use pinny::tag;
-use stacks::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
-use stacks::burnchains::bitcoin::BitcoinNetworkType;
-use stacks::config::Config;
-use stacks::core::{StacksEpochId, BITCOIN_REGTEST_FIRST_BLOCK_HASH};
-use stacks::types::chainstate::BurnchainHeaderHash;
 use stacks_common::types::PublicKey;
 use stacks_common::util::hash::Hash160;
 use stacks_common::util::secp256k1::Secp256k1PublicKey;
+use stackslib::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::config::Config;
+use stackslib::core::{StacksEpochId, BITCOIN_REGTEST_FIRST_BLOCK_HASH};
+use stackslib::types::chainstate::BurnchainHeaderHash;
 use tempfile::TempDir;
 
 use crate::burnchains::bitcoin::core_controller::BURNCHAIN_CONFIG_PEER_PORT_DISABLED;

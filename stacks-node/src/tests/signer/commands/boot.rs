@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use madhouse::{Command, CommandWrapper};
 use proptest::prelude::{Just, Strategy};
-use stacks::core::StacksEpochId;
+use stackslib::core::StacksEpochId;
 
 use super::context::{SignerTestContext, SignerTestState};
 use crate::tests::neon_integrations::get_chain_info;

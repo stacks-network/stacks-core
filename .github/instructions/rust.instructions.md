@@ -57,3 +57,10 @@ applyTo: "**/*.rs"
 - Treat changes to event-observer payload shapes, field names, optionality, types, and encodings as compatibility-sensitive for downstream indexers and observers; verify serialization tests and `docs/event-dispatcher.md` remain aligned.
 - Check timeout, retry, failover, restart, cleanup, shutdown, backpressure, and bounded resource-use behavior when the PR changes a long-running or external interaction.
 - Check configuration and external-service changes, including bitcoind integration, for safe defaults, validation, timeouts, retries, partial responses, and actionable errors.
+
+## Persistent state written from peer input
+
+- For every row, file, or cache entry written from a message a miner, signer, or peer controls, identify the key and ask how many distinct keys one sender can create. Membership in the signer set or winning a tenure is not a bound. Require a per-sender or per-tenure limit, or validation of the key against local state, at insert time.
+- Do not accept a cleanup job as the bound unless its removal rate provably exceeds the insert rate an adversary can sustain, including during any retention window.
+- For queries on a hot or lock-holding path (signer runloop, pruning, chain processing), check that the cost does not grow with a table a peer can fill: verify an index serves the `WHERE` and `ORDER BY`, and ask for a query-plan test when it matters.
+- Treat comments such as "the table stays small" as claims to verify against the adversarial case, not the honest one.

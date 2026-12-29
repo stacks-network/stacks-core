@@ -22,7 +22,7 @@
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 
-use stacks::util::hash::to_hex;
+use stackslib::util::hash::to_hex;
 
 use crate::burnchains::rpc::bitcoin_rpc_client::BitcoinRpcClient;
 use crate::Config;
@@ -66,7 +66,7 @@ impl BitcoinCoreController {
         Self::from_stx_config_and_client(config, client)
     }
 
-    /// Create a [`BitcoinCoreController`] from Stacks Configuration (mainly using [`stacks::config::BurnchainConfig`])
+    /// Create a [`BitcoinCoreController`] from Stacks Configuration (mainly using [`stackslib::config::BurnchainConfig`])
     /// and an rpc client [`BitcoinRpcClient`]
     pub fn from_stx_config_and_client(config: &Config, client: BitcoinRpcClient) -> Self {
         let mut result = BitcoinCoreController {

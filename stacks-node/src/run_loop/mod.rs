@@ -3,15 +3,15 @@ pub mod nakamoto;
 pub mod neon;
 
 use clarity::vm::costs::ExecutionCost;
-use stacks::burnchains::{PoxConstants, Txid};
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::events::StacksTransactionReceipt;
-use stacks::chainstate::stacks::StacksBlock;
 use stacks_common::types::chainstate::StacksBlockId;
 use stacks_common::util::vrf::VRFPublicKey;
 use stacks_marf::ClarityMarfTrieId;
+use stackslib::burnchains::{PoxConstants, Txid};
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::events::StacksTransactionReceipt;
+use stackslib::chainstate::stacks::StacksBlock;
 
-use crate::stacks::chainstate::coordinator::BlockEventDispatcher;
+use crate::stackslib::chainstate::coordinator::BlockEventDispatcher;
 use crate::EventDispatcher;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

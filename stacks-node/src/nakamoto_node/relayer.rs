@@ -25,31 +25,6 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use rand::{thread_rng, Rng};
-use stacks::burnchains::{Burnchain, Txid};
-use stacks::chainstate::burn::db::sortdb::{FindIter, SortitionDB};
-use stacks::chainstate::burn::operations::leader_block_commit::{
-    RewardSetInfo, BURN_BLOCK_MINED_AT_MODULUS,
-};
-use stacks::chainstate::burn::operations::{
-    BlockstackOperationType, LeaderBlockCommitOp, LeaderKeyRegisterOp,
-};
-use stacks::chainstate::burn::{BlockSnapshot, ConsensusHash};
-use stacks::chainstate::nakamoto::coordinator::get_nakamoto_next_recipients;
-use stacks::chainstate::nakamoto::NakamotoChainState;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::chainstate::stacks::miner::{
-    set_mining_spend_amount, signal_mining_blocked, signal_mining_ready,
-};
-use stacks::chainstate::stacks::Error as ChainstateError;
-use stacks::config::BurnchainConfig;
-use stacks::core::mempool::MemPoolDB;
-use stacks::core::STACKS_EPOCH_LATEST_MARKER;
-use stacks::monitoring::increment_stx_blocks_mined_counter;
-use stacks::net::db::LocalPeer;
-use stacks::net::p2p::NetworkHandle;
-use stacks::net::relay::Relayer;
-use stacks::net::NetworkResult;
-use stacks::util_lib::db::Error as DbError;
 use stacks_common::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, StacksBlockId, StacksPublicKey, VRFSeed,
 };
@@ -59,6 +34,31 @@ use stacks_common::util::hash::Hash160;
 #[cfg(test)]
 use stacks_common::util::tests::TestFlag;
 use stacks_common::util::vrf::VRFPublicKey;
+use stackslib::burnchains::{Burnchain, Txid};
+use stackslib::chainstate::burn::db::sortdb::{FindIter, SortitionDB};
+use stackslib::chainstate::burn::operations::leader_block_commit::{
+    RewardSetInfo, BURN_BLOCK_MINED_AT_MODULUS,
+};
+use stackslib::chainstate::burn::operations::{
+    BlockstackOperationType, LeaderBlockCommitOp, LeaderKeyRegisterOp,
+};
+use stackslib::chainstate::burn::{BlockSnapshot, ConsensusHash};
+use stackslib::chainstate::nakamoto::coordinator::get_nakamoto_next_recipients;
+use stackslib::chainstate::nakamoto::NakamotoChainState;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::chainstate::stacks::miner::{
+    set_mining_spend_amount, signal_mining_blocked, signal_mining_ready,
+};
+use stackslib::chainstate::stacks::Error as ChainstateError;
+use stackslib::config::BurnchainConfig;
+use stackslib::core::mempool::MemPoolDB;
+use stackslib::core::STACKS_EPOCH_LATEST_MARKER;
+use stackslib::monitoring::increment_stx_blocks_mined_counter;
+use stackslib::net::db::LocalPeer;
+use stackslib::net::p2p::NetworkHandle;
+use stackslib::net::relay::Relayer;
+use stackslib::net::NetworkResult;
+use stackslib::util_lib::db::Error as DbError;
 
 use super::miner::MinerReason;
 use super::{
@@ -2519,12 +2519,14 @@ pub mod test {
     use std::time::Duration;
 
     use rand::{thread_rng, Rng};
-    use stacks::burnchains::Txid;
-    use stacks::chainstate::burn::{BlockSnapshot, ConsensusHash, OpsHash, SortitionHash};
-    use stacks::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, SortitionId, TrieHash};
-    use stacks::util::hash::Hash160;
-    use stacks::util::secp256k1::Secp256k1PublicKey;
-    use stacks::util::vrf::VRFPublicKey;
+    use stackslib::burnchains::Txid;
+    use stackslib::chainstate::burn::{BlockSnapshot, ConsensusHash, OpsHash, SortitionHash};
+    use stackslib::types::chainstate::{
+        BlockHeaderHash, BurnchainHeaderHash, SortitionId, TrieHash,
+    };
+    use stackslib::util::hash::Hash160;
+    use stackslib::util::secp256k1::Secp256k1PublicKey;
+    use stackslib::util::vrf::VRFPublicKey;
 
     use super::{BurnBlockCommitTimer, RelayerThread};
     use crate::nakamoto_node::save_activated_vrf_key;
@@ -2533,7 +2535,7 @@ pub mod test {
 
     #[test]
     fn targeted_fee_changes_do_not_short_circuit_new_tenure_wait() {
-        let mut old = stacks::config::BurnchainConfig::default();
+        let mut old = stackslib::config::BurnchainConfig::default();
         old.block_commit_replacement_fee_max_sats = Some(10_000);
         let mut new = old.clone();
         new.block_commit_fee_rate_sat_per_kvb = Some(1300);

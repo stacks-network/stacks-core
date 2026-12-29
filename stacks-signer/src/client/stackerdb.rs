@@ -1,5 +1,13 @@
 use std::time::Duration;
 
+use clarity::codec::read_next;
+use clarity::types::chainstate::StacksPublicKey;
+use hashbrown::HashMap;
+use libsigner::{MessageSlotID, SignerMessage, SignerSession, StackerDBSession};
+use libstackerdb::{StackerDBChunkAckData, StackerDBChunkData};
+use stacks_common::types::chainstate::StacksPrivateKey;
+use stacks_common::util::hash::to_hex;
+use stacks_common::{debug, info, warn};
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020-2024 Stacks Open Internet Foundation
 //
@@ -16,15 +24,7 @@ use std::time::Duration;
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
-use blockstack_lib::net::api::poststackerdbchunk::StackerDBErrorCodes;
-use clarity::codec::read_next;
-use clarity::types::chainstate::StacksPublicKey;
-use hashbrown::HashMap;
-use libsigner::{MessageSlotID, SignerMessage, SignerSession, StackerDBSession};
-use libstackerdb::{StackerDBChunkAckData, StackerDBChunkData};
-use stacks_common::types::chainstate::StacksPrivateKey;
-use stacks_common::util::hash::to_hex;
-use stacks_common::{debug, info, warn};
+use stackslib::net::api::poststackerdbchunk::StackerDBErrorCodes;
 
 use crate::client::{retry_with_exponential_backoff, ClientError, RetryError};
 use crate::config::{SignerConfig, SignerConfigMode};
@@ -296,7 +296,6 @@ mod tests {
     use std::thread::spawn;
     use std::time::Duration;
 
-    use blockstack_lib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
     use clarity::util::hash::{MerkleTree, Sha512Trunc256Sum};
     use clarity::util::secp256k1::MessageSignature;
     use libsigner::v0::messages::{
@@ -304,6 +303,7 @@ mod tests {
         SignerMessageMetadata,
     };
     use rand::{thread_rng, RngCore};
+    use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
 
     use super::*;
     use crate::client::tests::{generate_signer_config, mock_server_from_config, write_response};

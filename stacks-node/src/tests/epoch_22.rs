@@ -3,17 +3,17 @@ use std::{env, thread};
 
 use clarity::vm::types::PrincipalData;
 use clarity::vm::{execute_with_parameters as execute, ClarityVersion, Value};
-use stacks::burnchains::{Burnchain, PoxConstants};
-use stacks::chainstate::stacks::address::PoxAddress;
-use stacks::chainstate::stacks::db::StacksChainState;
-use stacks::config::{EventKeyType, EventObserverConfig, InitialBalance};
-use stacks::core::test_util::{make_contract_call, make_stacks_transfer_serialized};
-use stacks::core::{self, EpochList, STACKS_EPOCH_MAX};
-use stacks::util_lib::boot::boot_code_id;
 use stacks_common::types::chainstate::{StacksAddress, StacksBlockId};
 use stacks_common::util::hash::Hash160;
 use stacks_common::util::secp256k1::Secp256k1PublicKey;
 use stacks_common::util::sleep_ms;
+use stackslib::burnchains::{Burnchain, PoxConstants};
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::chainstate::stacks::db::StacksChainState;
+use stackslib::config::{EventKeyType, EventObserverConfig, InitialBalance};
+use stackslib::core::test_util::{make_contract_call, make_stacks_transfer_serialized};
+use stackslib::core::{self, EpochList, STACKS_EPOCH_MAX};
+use stackslib::util_lib::boot::boot_code_id;
 
 use super::neon_integrations::get_account;
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;

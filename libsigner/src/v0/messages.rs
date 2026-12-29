@@ -28,14 +28,6 @@ use std::hash::Hash;
 use std::io::{Read, Write};
 use std::marker::PhantomData;
 
-use blockstack_lib::burnchains::Txid;
-use blockstack_lib::chainstate::nakamoto::signer_set::NakamotoSigners;
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::StacksTransaction;
-use blockstack_lib::net::api::postblock_proposal::{BlockValidateReject, ValidateRejectCode};
-use blockstack_lib::util_lib::signed_structured_data::{
-    make_structured_data_domain, structured_data_message_hash,
-};
 use clarity::consts::{CHAIN_ID_MAINNET, CHAIN_ID_TESTNET};
 use clarity::types::chainstate::{
     BlockHeaderHash, ConsensusHash, StacksPrivateKey, StacksPublicKey,
@@ -51,6 +43,14 @@ use stacks_common::codec::{
 };
 use stacks_common::types::chainstate::StacksBlockId;
 use stacks_common::util::hash::{Hash160, Sha512Trunc256Sum};
+use stackslib::burnchains::Txid;
+use stackslib::chainstate::nakamoto::signer_set::NakamotoSigners;
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::StacksTransaction;
+use stackslib::net::api::postblock_proposal::{BlockValidateReject, ValidateRejectCode};
+use stackslib::util_lib::signed_structured_data::{
+    make_structured_data_domain, structured_data_message_hash,
+};
 
 use crate::stacks_common::types::PublicKey;
 use crate::v0::signer_state::SignerStateMachine;
@@ -2225,7 +2225,6 @@ impl From<StateMachineUpdate> for SignerMessage {
 
 #[cfg(test)]
 mod test {
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
     use clarity::consts::{CHAIN_ID_MAINNET, SIGNER_SLOTS_PER_USER};
     use clarity::types::chainstate::{ConsensusHash, StacksBlockId};
     use clarity::util::hash::{hex_bytes, MerkleTree};
@@ -2233,6 +2232,7 @@ mod test {
     use rand::{thread_rng, Rng, RngCore};
     use stacks_common::consts::CHAIN_ID_TESTNET;
     use stacks_common::types::chainstate::StacksPrivateKey;
+    use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
 
     use super::*;
     use crate::events::BlockProposalData;

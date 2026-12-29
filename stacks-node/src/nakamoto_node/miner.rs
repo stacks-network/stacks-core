@@ -27,32 +27,6 @@ use clarity::vm::types::PrincipalData;
 use libsigner::v0::messages::{MinerSlotID, SignerMessage};
 use libsigner::StackerDBSession;
 use rand::{thread_rng, Rng};
-use stacks::burnchains::{Burnchain, Txid};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::{BlockSnapshot, ConsensusHash};
-use stacks::chainstate::coordinator::OnChainRewardSetProvider;
-use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
-use stacks::chainstate::nakamoto::miner::{NakamotoBlockBuilder, NakamotoTenureInfo};
-use stacks::chainstate::nakamoto::staging_blocks::NakamotoBlockObtainMethod;
-use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoChainState};
-use stacks::chainstate::stacks::boot::{RewardSet, MINERS_NAME};
-use stacks::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
-use stacks::chainstate::stacks::{
-    CoinbasePayload, Error as ChainstateError, StacksTransaction, StacksTransactionSigner,
-    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionPayload,
-    TransactionVersion,
-};
-use stacks::core::mempool::MemPoolWalkStrategy;
-use stacks::net::api::poststackerdbchunk::StackerDBErrorCodes;
-use stacks::net::p2p::NetworkHandle;
-use stacks::net::stackerdb::StackerDBs;
-use stacks::net::{NakamotoBlocksData, StacksMessageType};
-use stacks::types::chainstate::BlockHeaderHash;
-use stacks::types::{MinerDiagnosticData, MiningReason};
-use stacks::util::get_epoch_time_secs;
-use stacks::util::secp256k1::MessageSignature;
-#[cfg(test)]
-use stacks::util::secp256k1::Secp256k1PublicKey;
 use stacks_common::types::chainstate::{StacksAddress, StacksBlockId};
 #[cfg(test)]
 use stacks_common::types::PublicKey;
@@ -60,6 +34,32 @@ use stacks_common::types::{PrivateKey, StacksEpochId};
 #[cfg(test)]
 use stacks_common::util::tests::TestFlag;
 use stacks_common::util::vrf::VRFProof;
+use stackslib::burnchains::{Burnchain, Txid};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::{BlockSnapshot, ConsensusHash};
+use stackslib::chainstate::coordinator::OnChainRewardSetProvider;
+use stackslib::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
+use stackslib::chainstate::nakamoto::miner::{NakamotoBlockBuilder, NakamotoTenureInfo};
+use stackslib::chainstate::nakamoto::staging_blocks::NakamotoBlockObtainMethod;
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoChainState};
+use stackslib::chainstate::stacks::boot::{RewardSet, MINERS_NAME};
+use stackslib::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
+use stackslib::chainstate::stacks::{
+    CoinbasePayload, Error as ChainstateError, StacksTransaction, StacksTransactionSigner,
+    TenureChangeCause, TenureChangePayload, TransactionAnchorMode, TransactionPayload,
+    TransactionVersion,
+};
+use stackslib::core::mempool::MemPoolWalkStrategy;
+use stackslib::net::api::poststackerdbchunk::StackerDBErrorCodes;
+use stackslib::net::p2p::NetworkHandle;
+use stackslib::net::stackerdb::StackerDBs;
+use stackslib::net::{NakamotoBlocksData, StacksMessageType};
+use stackslib::types::chainstate::BlockHeaderHash;
+use stackslib::types::{MinerDiagnosticData, MiningReason};
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::secp256k1::MessageSignature;
+#[cfg(test)]
+use stackslib::util::secp256k1::Secp256k1PublicKey;
 #[cfg(test)]
 use tempfile::tempdir;
 
@@ -463,7 +463,7 @@ impl BlockMinerThread {
             TestTransientError::ParentNotFound => NakamotoNodeError::ParentNotFound,
             TestTransientError::NewParentDiscovered => NakamotoNodeError::NewParentDiscovered,
             TestTransientError::DBError => NakamotoNodeError::DBError(
-                stacks::util_lib::db::Error::Other("Fault injection: transient DB error".into()),
+                stackslib::util_lib::db::Error::Other("Fault injection: transient DB error".into()),
             ),
         })
     }
@@ -574,7 +574,7 @@ impl BlockMinerThread {
     /// burn block) or the node shuts down, so the caller's abort check still applies.
     #[cfg(feature = "bench-hooks")]
     fn bench_hooks_miner_stall(&self) {
-        stacks::bench_hooks::miner::hold_while_paused(Duration::from_millis(20), || {
+        stackslib::bench_hooks::miner::hold_while_paused(Duration::from_millis(20), || {
             self.is_aborted() || !self.globals.keep_running()
         });
     }
@@ -2509,7 +2509,7 @@ fn should_read_count_extend_units() {
     let (sync_sender, _rcv_1) = std::sync::mpsc::sync_channel(1);
     let (relay_sender, _rcv_2) = std::sync::mpsc::sync_channel(1);
     let (_coord_rcv, coord_comms) =
-        stacks::chainstate::coordinator::comm::CoordinatorCommunication::instantiate();
+        stackslib::chainstate::coordinator::comm::CoordinatorCommunication::instantiate();
     let working_dir = tempdir().unwrap();
 
     let mut miner = BlockMinerThread {
@@ -2517,7 +2517,7 @@ fn should_read_count_extend_units() {
         globals: Globals::new(
             coord_comms,
             Arc::new(std::sync::Mutex::new(
-                stacks::chainstate::stacks::miner::MinerStatus::make_ready(10),
+                stackslib::chainstate::stacks::miner::MinerStatus::make_ready(10),
             )),
             relay_sender,
             crate::neon::Counters::new(),
@@ -2536,8 +2536,8 @@ fn should_read_count_extend_units() {
             target_block_height: 0,
             block_height: 0,
             op_vtxindex: 0,
-            vrf_public_key: stacks::util::vrf::VRFPublicKey::from_private(
-                &stacks::util::vrf::VRFPrivateKey::new(),
+            vrf_public_key: stackslib::util::vrf::VRFPublicKey::from_private(
+                &stackslib::util::vrf::VRFPrivateKey::new(),
             ),
             memo: vec![],
         },

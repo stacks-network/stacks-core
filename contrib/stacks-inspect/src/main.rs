@@ -1495,6 +1495,7 @@ fn analyze_sortition_mev(
         let (next_sn, state_transition) = sortdb
             .evaluate_sortition(
                 true,
+                &burnchaindb,
                 &burn_block.header,
                 burn_block.ops.clone(),
                 &burnchain,

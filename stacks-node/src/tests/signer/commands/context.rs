@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use madhouse::{State, TestContext};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::config::Config as NeonConfig;
-use stacks::types::chainstate::StacksPublicKey;
-use stacks::util::hash::Hash160;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::config::Config as NeonConfig;
+use stackslib::types::chainstate::StacksPublicKey;
+use stackslib::util::hash::Hash160;
 
 use crate::neon::Counters;
 use crate::stacks_common::types::PublicKey;

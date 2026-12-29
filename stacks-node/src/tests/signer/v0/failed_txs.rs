@@ -20,17 +20,17 @@ use libsigner::v0::messages::{
     BlockRejection, BlockResponse, MessageSlotID, RejectReason, SignerMessage,
 };
 use libsigner::{SignerSession, StackerDBSession};
-use stacks::burnchains::Txid;
-use stacks::codec::StacksMessageCodec;
-use stacks::core::test_util::{make_stacks_transfer_serialized, to_addr};
-use stacks::libstackerdb::StackerDBChunkData;
-use stacks::net::api::postblock_proposal::ValidateRejectCode;
-use stacks::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
-use stacks::util::get_epoch_time_secs;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::burnchains::Txid;
+use stackslib::codec::StacksMessageCodec;
+use stackslib::core::test_util::{make_stacks_transfer_serialized, to_addr};
+use stackslib::libstackerdb::StackerDBChunkData;
+use stackslib::net::api::postblock_proposal::ValidateRejectCode;
+use stackslib::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
+use stackslib::util::get_epoch_time_secs;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

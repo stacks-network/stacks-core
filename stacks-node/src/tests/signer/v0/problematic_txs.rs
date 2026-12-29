@@ -19,13 +19,13 @@ use std::time::Duration;
 use clarity::vm::types::QualifiedContractIdentifier;
 use clarity::vm::ContractName;
 use libsigner::v0::messages::RejectReason;
-use stacks::chainstate::nakamoto::ProblematicTxMarker;
-use stacks::types::chainstate::{StacksPrivateKey, StacksPublicKey};
-use stacks::util::secp256k1::Secp256k1PublicKey;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_IGNORE_BLOCK_PROPOSALS_BY_SIGHASH,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::nakamoto::ProblematicTxMarker;
+use stackslib::types::chainstate::{StacksPrivateKey, StacksPublicKey};
+use stackslib::util::secp256k1::Secp256k1PublicKey;
 
 use crate::nakamoto_node::miner::TEST_BROADCAST_PROPOSAL_STALL;
 use crate::nakamoto_node::stackerdb_listener::TEST_IGNORE_SIGNERS;

@@ -17,10 +17,10 @@
 
 use libfuzzer_sys::fuzz_target;
 use libfuzzer_sys::arbitrary::{Arbitrary, Unstructured};
-use blockstack_lib::burnchains::bitcoin::blocks::BitcoinBlockParser;
-use blockstack_lib::burnchains::bitcoin::BitcoinNetworkType;
-use blockstack_lib::burnchains::MagicBytes;
-use blockstack_lib::core::StacksEpochId;
+use stackslib::burnchains::bitcoin::blocks::BitcoinBlockParser;
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::burnchains::MagicBytes;
+use stackslib::core::StacksEpochId;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::Transaction;
 use stacks_common::deps_common::bitcoin::network::serialize::deserialize;
 

@@ -21,7 +21,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, Row};
-use stacks::util_lib::db::{table_exists, Error as db_error};
+use stackslib::util_lib::db::{table_exists, Error as db_error};
 
 use crate::event_dispatcher::EventRequestData;
 

@@ -15,12 +15,12 @@
 use std::env;
 use std::time::Duration;
 
-use stacks::types::chainstate::StacksPublicKey;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_SIGNERS_IGNORE_BLOCK_RESPONSES,
     TEST_SIGNERS_IGNORE_PRE_COMMITS, TEST_SKIP_BLOCK_BROADCAST,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::types::chainstate::StacksPublicKey;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

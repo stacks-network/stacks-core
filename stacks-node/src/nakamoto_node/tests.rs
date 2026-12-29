@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use stacks::types::chainstate::{StacksPrivateKey, StacksPublicKey};
+use stackslib::types::chainstate::{StacksPrivateKey, StacksPublicKey};
 
 use super::miner_db::MinerDB;
 

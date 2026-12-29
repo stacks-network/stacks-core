@@ -95,7 +95,12 @@ state-machine update (or, if none is pending, check the current miner for
 inactivity; both only once this signer's reward cycle has started), and consider
 capitulating the miner view. If the local state machine changed, a
 `StateMachineUpdate` is broadcast over StackerDB both before and after the event
-is handled.
+is handled. A new signer instance (at start, or after section 9 reconfigures its
+cycle) also broadcasts its starting state once, on its first pass with an
+initialized state machine, unless its StackerDB slot already held that same
+update when the instance was created (`must_announce_initial_state`). Otherwise,
+until its state next changes, its peers would count it for the view its
+predecessor last published, or not at all if it now has another slot.
 
 ```mermaid
 flowchart LR
@@ -150,8 +155,9 @@ reload and recovers at the next burn block, when its peers send new updates.
 > Anchors: `process_event`, `handle_event_match`,
 > `reload_state_machine_updates_at_cycle_start`, `load_state_machine_updates`,
 > `check_submitted_block_proposal`, `check_pending_block_validations`,
-> `handle_post_block`, `mock_sign` (signer.rs); `handle_pending_update`,
-> `check_miner_inactivity`, `capitulate_viewpoint` (signer_state.rs)
+> `handle_post_block`, `mock_sign`, `must_announce_initial_state` (signer.rs);
+> `handle_pending_update`, `check_miner_inactivity`, `capitulate_viewpoint`
+> (signer_state.rs)
 
 ## 2. Block lifecycle (`BlockState`)
 
@@ -933,7 +939,7 @@ the point.**
   whichever tip it was resolved for. `None` there means "never resolved
   anything" — a signer that just started — which is the only case where holding
   the prior cycle open is the right default. Without that tolerance every burn
-  block would rebuild the long-retired prior cycle's signer (three node RPCs and
+  block would rebuild the long-retired prior cycle's signer (four node RPCs and
   a fresh `Signer`) only for the resolved answer to retire it again in the same
   pass.
 
@@ -947,6 +953,18 @@ machine updates from StackerDB once). Until the tip reaches its cycle it drops
 signer messages (section 1), so it reloads those updates on its first pass
 inside its own cycle.
 
+A cycle's reward set and signer slots are calculated by the first Stacks block
+of its prepare phase in a given fork, so they belong to a fork, not only to a
+cycle number. On every burn block, for the current cycle and, during its prepare
+phase, the next one, the runloop asks the node which block calculated that
+reward set (`/v3/stacker_set_calculation_block/:cycle`) and compares it with the
+block its configuration came from (`is_reward_set_superseded`). If the node
+names another block, or names one for the first time, the cycle is configured
+again: an equal `SignerConfig` keeps the signer and its in-memory state and only
+records the new block; any other difference replaces it. A node that cannot name
+the block (one that predates the endpoint, or a cycle not calculated yet), or
+that fails to answer, never causes a reconfiguration.
+
 Both halves of the boundary behavior are pinned by integration tests:
 `tenure_extend_across_reward_cycle_boundary` and
 `no_tenure_extend_across_cycle_boundary_when_new_cycle_has_a_sortition`
@@ -955,10 +973,12 @@ Both halves of the boundary behavior are pinned by integration tests:
 > Anchors: `RunLoop::refresh_runloop`, `resolve_latest_sortition`,
 > `query_latest_sortition`, `refresh_signer_retention`,
 > `refresh_active_reward_cycle_signers`,
-> `refresh_signer_config_if_not_superseded`, `cleanup_stale_signers`,
+> `refresh_signer_config_if_not_superseded`, `needs_signer_config_refresh`,
+> `is_reward_set_superseded`, `cleanup_stale_signers`,
 > `oldest_active_reward_cycle`, `SignerBurnView`, `ResolvedSortition`,
 > `set_tip`, `set_latest_sortition`, `resolved_for_current_tip`,
 > `latest_sortition_reward_cycle`,
 > `retention_sortition_reward_cycle` (runloop.rs); `is_reward_cycle_retired`
 > (v0/signer.rs); `RejectReason::RewardCycleRetired` (libsigner/src/v0/messages.rs);
-> `get_sortition_by_consensus_hash`, `get_peer_info` (client/stacks_client.rs)
+> `get_sortition_by_consensus_hash`, `get_peer_info`,
+> `get_reward_set_calculation_block` (client/stacks_client.rs)

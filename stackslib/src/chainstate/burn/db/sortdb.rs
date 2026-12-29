@@ -34,6 +34,7 @@ use stacks_marf::file::TrieFile;
 use stacks_marf::marf::{test_override_marf_compression, MARFOpenOpts, MarfConnection, MARF};
 use stacks_marf::ClarityMarfTrieId;
 
+use crate::burnchains::db::BurnchainDB;
 #[cfg(test)]
 use crate::burnchains::BurnchainStateTransitionOps;
 use crate::burnchains::{
@@ -4262,6 +4263,7 @@ impl SortitionDB {
     pub fn evaluate_sortition<F: FnOnce(Option<RewardSetInfo>, &ConsensusHash)>(
         &mut self,
         mainnet: bool,
+        burnchain_db: &BurnchainDB,
         burn_header: &BurnchainBlockHeader,
         ops: Vec<BlockstackOperationType>,
         burnchain: &Burnchain,
@@ -4340,6 +4342,7 @@ impl SortitionDB {
 
         let new_snapshot = sortition_db_handle.process_block_txs(
             mainnet,
+            burnchain_db,
             &parent_snapshot,
             burn_header,
             burnchain,
@@ -5119,16 +5122,31 @@ impl SortitionDB {
         query_rows(conn, qry, args)
     }
 
-    /// Get all the missed block commits that were intended to be included in the given
-    ///  block but were not
+    /// Get the missed block commits that were intended for the sortition `intended` and were
+    /// mined in the burnchain block `mined_in`.
+    ///
+    /// Missed commits are stored by their intended sortition only, so the ones stored for
+    /// `intended` can come from several of its child blocks, each on a different burnchain fork.
+    /// A missed commit only counts on the fork of the block it was mined in.
+    ///
+    /// `mined_in` should be the block that follows the intended one on the caller's fork, because
+    /// a valid missed commit is mined exactly one block late. That is the case from epoch 2.1 on.
+    /// Before epoch 2.1, the bug described in `LeaderBlockCommitOp::check_intended_sortition`
+    /// means that no missed commit was ever valid at all (at least in real envs).
     pub fn get_missed_commits_by_intended(
         conn: &Connection,
-        sortition: &SortitionId,
+        burnchain_db: &BurnchainDB,
+        intended: &SortitionId,
+        mined_in: &BurnchainHeaderHash,
     ) -> Result<Vec<MissedBlockCommit>, db_error> {
         let qry = "SELECT * FROM missed_commits WHERE intended_sortition_id = ?1";
-        let args = params![sortition];
+        let args = params![intended];
 
-        query_rows(conn, qry, args)
+        let mut missed_commits: Vec<MissedBlockCommit> = query_rows(conn, qry, args)?;
+        missed_commits.retain(|missed| {
+            BurnchainDB::get_block_commit(burnchain_db.conn(), mined_in, &missed.txid).is_some()
+        });
+        Ok(missed_commits)
     }
 
     /// Get all leader keys registered in a block on the burn chain's history in this fork.
@@ -6708,6 +6726,7 @@ impl ChainstateDB for SortitionDB {
 #[cfg(test)]
 pub mod tests {
     use std::assert_matches;
+    use std::collections::HashSet;
 
     use clarity::vm::costs::ExecutionCost;
     use rand::RngCore;
@@ -7724,6 +7743,118 @@ pub mod tests {
         }
     }
 
+    /// Two sibling burnchain blocks follow the same intended sortition on different burnchain
+    /// forks. A missed commit stored for that sortition must only be returned for the blocks
+    /// that hold its transaction.
+    #[test]
+    fn test_get_missed_commits_by_intended() {
+        let block_height = 123;
+        let first_burn_hash = BurnchainHeaderHash([0x00; 32]);
+        let mut db = SortitionDB::connect_test(block_height, &first_burn_hash).unwrap();
+        let burnchain = Burnchain::default_unittest(block_height, &first_burn_hash);
+        let mut burnchain_db = BurnchainDB::transient(&burnchain);
+
+        let intended = SortitionId([0x01; 32]);
+        let other_intended = SortitionId([0x02; 32]);
+        let in_both_blocks = Txid([0x11; 32]);
+        let in_block_a_only = Txid([0x12; 32]);
+        let for_other_intended = Txid([0x13; 32]);
+
+        let block_a = BurnchainHeaderHash([0xaa; 32]);
+        let block_b = BurnchainHeaderHash([0xbb; 32]);
+        for (block_hash, txids) in [
+            (
+                &block_a,
+                vec![&in_both_blocks, &in_block_a_only, &for_other_intended],
+            ),
+            (&block_b, vec![&in_both_blocks]),
+        ] {
+            let header = BurnchainBlockHeader {
+                block_height: block_height + 2,
+                block_hash: block_hash.clone(),
+                parent_block_hash: BurnchainHeaderHash([0x01; 32]),
+                num_txs: u64::try_from(txids.len()).unwrap(),
+                timestamp: 0,
+            };
+            let ops: Vec<_> = txids
+                .into_iter()
+                .zip(0u32..)
+                .map(|(txid, vtxindex)| {
+                    let mut commit = LeaderBlockCommitOp::new(
+                        &BlockHeaderHash([0x22; 32]),
+                        header.block_height,
+                        &VRFSeed([0x33; 32]),
+                        0,
+                        0,
+                        0,
+                        0,
+                        12345,
+                        &(Txid([0x00; 32]), 0),
+                        &BurnchainSigner("miner".into()),
+                    );
+                    commit.txid = txid.clone();
+                    commit.vtxindex = vtxindex;
+                    commit.block_height = header.block_height;
+                    commit.burn_header_hash = block_hash.clone();
+                    BlockstackOperationType::LeaderBlockCommit(commit)
+                })
+                .collect();
+            burnchain_db
+                .store_new_burnchain_block_ops_unchecked(&header, &ops)
+                .unwrap();
+        }
+
+        let tip = SortitionDB::get_canonical_burn_chain_tip(db.conn()).unwrap();
+        let mut tx = SortitionHandleTx::begin(&mut db, &tip.sortition_id).unwrap();
+        for (txid, intended_sortition) in [
+            (&in_both_blocks, &intended),
+            (&in_block_a_only, &intended),
+            (&for_other_intended, &other_intended),
+        ] {
+            tx.insert_missed_block_commit(&MissedBlockCommit {
+                txid: txid.clone(),
+                input: (Txid([0x00; 32]), 0),
+                intended_sortition: intended_sortition.clone(),
+            })
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let missed_txids = |intended: &SortitionId, mined_in: &BurnchainHeaderHash| {
+            SortitionDB::get_missed_commits_by_intended(
+                db.conn(),
+                &burnchain_db,
+                intended,
+                mined_in,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|missed| missed.txid)
+            .collect::<HashSet<_>>()
+        };
+
+        assert_eq!(
+            missed_txids(&intended, &block_a),
+            HashSet::from([in_both_blocks.clone(), in_block_a_only.clone()]),
+            "Block A should count both missed commits of the intended sortition that it holds"
+        );
+        assert_eq!(
+            missed_txids(&intended, &block_b),
+            HashSet::from([in_both_blocks.clone()]),
+            "Block B should not count the missed commit that is only in its sibling block A"
+        );
+        assert_eq!(
+            missed_txids(&other_intended, &block_a),
+            HashSet::from([for_other_intended.clone()]),
+            "Block A should only count missed commits of the sortition that is asked for"
+        );
+        assert_eq!(
+            missed_txids(&other_intended, &block_b),
+            HashSet::new(),
+            "Block B holds no missed commit of the other sortition"
+        );
+    }
+
     #[test]
     fn test_insert_block_commit() {
         let block_height = 123;
@@ -7810,6 +7941,7 @@ pub mod tests {
         // many commits referencing the same key must not store copies of it
         {
             let burnchain = Burnchain::default_unittest(block_height, &first_burn_hash);
+            let burn_db = BurnchainDB::transient(&burnchain);
             let commits: Vec<_> = (0..100u8)
                 .map(|i| {
                     let mut commit = block_commit.clone();
@@ -7821,6 +7953,7 @@ pub mod tests {
             let mut tx = SortitionHandleTx::begin(&mut db, &snapshot.sortition_id).unwrap();
             let transition = BurnchainStateTransition::from_block_ops(
                 &mut tx,
+                &burn_db,
                 &burnchain,
                 &snapshot,
                 &commits,

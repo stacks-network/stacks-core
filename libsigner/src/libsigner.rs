@@ -41,10 +41,10 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::LazyLock;
 
-use blockstack_lib::{version_only_string, version_string};
 use clarity::codec::StacksMessageCodec;
 use clarity::vm::types::QualifiedContractIdentifier;
 use stacks_common::versions::STACKS_NODE_VERSION;
+use stackslib::{version_only_string, version_string};
 
 pub use crate::error::{EventError, RPCError};
 pub use crate::events::{

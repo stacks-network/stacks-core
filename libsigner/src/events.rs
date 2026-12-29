@@ -22,12 +22,6 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::boot::{MINERS_NAME, SIGNERS_NAME};
-use blockstack_lib::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
-use blockstack_lib::chainstate::stacks::StacksTransaction;
-use blockstack_lib::net::api::postblock_proposal::BlockValidateResponse;
-use blockstack_lib::version_string;
 use clarity::types::chainstate::StacksBlockId;
 use serde::{Deserialize, Serialize};
 use stacks_common::codec::{
@@ -40,6 +34,12 @@ use stacks_common::types::MinerDiagnosticData;
 use stacks_common::util::hash::{hex_bytes, Sha512Trunc256Sum};
 use stacks_common::util::serde_serializers::{prefix_hex, prefix_opt_hex, prefix_string_0x};
 use stacks_common::versions::STACKS_NODE_VERSION;
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::boot::{MINERS_NAME, SIGNERS_NAME};
+use stackslib::chainstate::stacks::events::{BurnBlockEvent, StackerDBChunksEvent};
+use stackslib::chainstate::stacks::StacksTransaction;
+use stackslib::net::api::postblock_proposal::BlockValidateResponse;
+use stackslib::version_string;
 use tiny_http::{
     Method as HttpMethod, Request as HttpRequest, Response as HttpResponse, Server as HttpServer,
 };
@@ -767,9 +767,9 @@ fn signer_message_payload_matches_lane(
 
 #[cfg(test)]
 mod tests {
-    use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
     use clarity::types::MiningReason;
     use serde_json::{json, Value};
+    use stackslib::chainstate::nakamoto::NakamotoBlockHeader;
 
     use super::*;
     use crate::v0::messages::{MessageSlotID, SignerMessage};

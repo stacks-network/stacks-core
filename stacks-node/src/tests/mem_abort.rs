@@ -30,15 +30,15 @@ use clarity::vm::database::MemoryBackingStore;
 use clarity::vm::resource_limiter::{ResourceBudget, ResourceLimitExceeded};
 use clarity::vm::types::{QualifiedContractIdentifier, StacksAddressExtensions};
 use clarity::vm::{ast, eval_all, ClarityVersion, ContractContext, Value};
-use stacks::core::BLOCK_LIMIT_MAINNET_21;
-use stacks::net::api::callreadonly;
-use stacks::net::connection::ConnectionOptions;
-use stacks::net::http::{HttpRequest, HttpRequestContents};
-use stacks::net::httpcore::{StacksHttp, StacksHttpPreamble, StacksHttpRequest};
-use stacks::net::ProtocolFamily;
 use stacks_common::consts::CHAIN_ID_TESTNET;
 use stacks_common::types::chainstate::StacksAddress;
 use stacks_common::types::{Address, StacksEpochId};
+use stackslib::core::BLOCK_LIMIT_MAINNET_21;
+use stackslib::net::api::callreadonly;
+use stackslib::net::connection::ConnectionOptions;
+use stackslib::net::http::{HttpRequest, HttpRequestContents};
+use stackslib::net::httpcore::{StacksHttp, StacksHttpPreamble, StacksHttpRequest};
+use stackslib::net::ProtocolFamily;
 
 /// A Clarity program that allocates a non-trivial amount of memory
 /// by building a large list of string literals.

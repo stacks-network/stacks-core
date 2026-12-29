@@ -29,6 +29,7 @@ use stacks_common::util::vrf::{VRFPrivateKey, VRFPublicKey};
 
 use crate::burnchains::bitcoin::keys::BitcoinPublicKey;
 use crate::burnchains::bitcoin::*;
+use crate::burnchains::db::BurnchainDB;
 use crate::burnchains::{Txid, *};
 use crate::chainstate::burn::db::sortdb::{SortitionDB, SortitionHandleTx};
 use crate::chainstate::burn::operations::leader_block_commit::BURN_BLOCK_MINED_AT_MODULUS;
@@ -491,6 +492,7 @@ fn test_process_block_ops() {
         let (sn121, _) = tx
             .process_block_ops(
                 false,
+                &BurnchainDB::transient(&burnchain),
                 &burnchain,
                 &initial_snapshot,
                 &header,
@@ -514,6 +516,7 @@ fn test_process_block_ops() {
         let (sn122, _) = tx
             .process_block_ops(
                 false,
+                &BurnchainDB::transient(&burnchain),
                 &burnchain,
                 &block_121_snapshot,
                 &header,
@@ -536,6 +539,7 @@ fn test_process_block_ops() {
         let (sn123, _) = tx
             .process_block_ops(
                 false,
+                &BurnchainDB::transient(&burnchain),
                 &burnchain,
                 &block_122_snapshot,
                 &header,
@@ -649,6 +653,7 @@ fn test_process_block_ops() {
             let (sn124, _) = tx
                 .process_block_ops(
                     false,
+                    &BurnchainDB::transient(&burnchain),
                     &burnchain,
                     &block_123_snapshot,
                     &header,
@@ -878,6 +883,7 @@ fn test_burn_snapshot_sequence() {
             let (sn, _) = tx
                 .process_block_ops(
                     false,
+                    &BurnchainDB::transient(&burnchain),
                     &burnchain,
                     &prev_snapshot,
                     &header,

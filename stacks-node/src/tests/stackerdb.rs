@@ -20,11 +20,11 @@ use clarity::vm::types::QualifiedContractIdentifier;
 use clarity::vm::ContractName;
 use reqwest;
 use serde_json;
-use stacks::chainstate::stacks::StacksPrivateKey;
-use stacks::config::{EventKeyType, InitialBalance};
-use stacks::libstackerdb::{StackerDBChunkAckData, StackerDBChunkData};
 use stacks_common::types::chainstate::StacksAddress;
 use stacks_common::util::hash::Sha512Trunc256Sum;
+use stackslib::chainstate::stacks::StacksPrivateKey;
+use stackslib::config::{EventKeyType, InitialBalance};
+use stackslib::libstackerdb::{StackerDBChunkAckData, StackerDBChunkData};
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
 use crate::tests::nakamoto_integrations::wait_for;

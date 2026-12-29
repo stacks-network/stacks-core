@@ -136,6 +136,7 @@ impl BurnchainStateTransition {
 
     pub fn from_block_ops(
         sort_tx: &mut SortitionHandleTx,
+        burnchain_db: &BurnchainDB,
         burnchain: &Burnchain,
         parent_snapshot: &BlockSnapshot,
         block_ops: &[BlockstackOperationType],
@@ -235,6 +236,9 @@ impl BurnchainStateTransition {
                 }
             }
 
+            // The block that follows the one the loop is looking at. The loop starts at the
+            // parent, which is followed by the new block.
+            let mut child_burn_header_hash = None;
             for blocks_back in 0..(epoch_id.mining_commitment_window() - 1) {
                 if parent_snapshot.block_height < (blocks_back as u64) {
                     debug!("Mining commitment window shortened because block height is less than window size";
@@ -246,21 +250,35 @@ impl BurnchainStateTransition {
                     break;
                 }
                 let block_height = parent_snapshot.block_height - (blocks_back as u64);
-                let sortition_id = match sort_tx.get_block_snapshot_by_height(block_height)? {
-                    Some(sn) => sn.sortition_id,
-                    None => break,
-                };
+                let (sortition_id, burn_header_hash) =
+                    match sort_tx.get_block_snapshot_by_height(block_height)? {
+                        Some(sn) => (sn.sortition_id, sn.burn_header_hash),
+                        None => break,
+                    };
                 windowed_block_commits.push(SortitionDB::get_block_commits_by_block(
                     sort_tx.tx(),
                     &sortition_id,
                 )?);
-                let mut missed_commits_at_height =
-                    SortitionDB::get_missed_commits_by_intended(sort_tx.tx(), &sortition_id)?;
+
+                // A missed commit only counts if it was mined in the block that follows its
+                // intended block on this fork. For the parent, where `child_burn_header_hash`
+                // is `None`, that child the new block we're looking at. Those missed commits
+                // are in the `missed_commits` argument and are appended below.
+                let mut missed_commits_at_height = match &child_burn_header_hash {
+                    Some(mined_in) => SortitionDB::get_missed_commits_by_intended(
+                        sort_tx.tx(),
+                        burnchain_db,
+                        &sortition_id,
+                        mined_in,
+                    )?,
+                    None => vec![],
+                };
                 if let Some(missed_commit_in_block) = missed_commits_map.remove(&sortition_id) {
                     missed_commits_at_height.extend(missed_commit_in_block.into_iter().cloned());
                 }
 
                 windowed_missed_commits.push(missed_commits_at_height);
+                child_burn_header_hash = Some(burn_header_hash);
             }
             test_debug!(
                 "Block {} is in a reward phase with PoX. Miner commit window is {}: {:?}",

@@ -24,8 +24,8 @@ use crate::BitcoinRegtestController;
 mod utils {
     use std::net::TcpListener;
 
-    use stacks::config::Config;
-    use stacks::util::get_epoch_time_nanos;
+    use stackslib::config::Config;
+    use stackslib::util::get_epoch_time_nanos;
 
     use crate::burnchains::bitcoin::core_controller::BURNCHAIN_CONFIG_PEER_PORT_DISABLED;
 

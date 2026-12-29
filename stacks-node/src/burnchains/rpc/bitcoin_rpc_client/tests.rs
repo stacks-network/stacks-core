@@ -16,12 +16,12 @@
 //! Unit Tests for [`BitcoinRpcClient`]
 
 use serde_json::json;
-use stacks::burnchains::bitcoin::address::BitcoinAddress;
-use stacks::burnchains::bitcoin::BitcoinNetworkType;
-use stacks::burnchains::Txid;
-use stacks::types::chainstate::BurnchainHeaderHash;
-use stacks::types::Address;
 use stacks_common::deps_common::bitcoin::network::serialize::{deserialize_hex, serialize_hex};
+use stackslib::burnchains::bitcoin::address::BitcoinAddress;
+use stackslib::burnchains::bitcoin::BitcoinNetworkType;
+use stackslib::burnchains::Txid;
+use stackslib::types::chainstate::BurnchainHeaderHash;
+use stackslib::types::Address;
 
 use super::*;
 

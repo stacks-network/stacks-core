@@ -16,14 +16,14 @@ use std::env;
 use std::time::Duration;
 
 use libsigner::v0::messages::{BlockResponse, RejectReason, SignerMessage};
-use stacks::core::test_util::to_addr;
-use stacks::types::chainstate::StacksPublicKey;
-use stacks::util::get_epoch_time_secs;
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_SIGNERS_SKIP_BLOCK_RESPONSE_BROADCAST,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::core::test_util::to_addr;
+use stackslib::types::chainstate::StacksPublicKey;
+use stackslib::util::get_epoch_time_secs;
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

@@ -16,8 +16,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use blockstack_lib::chainstate::burn::ConsensusHashExtensions;
-use blockstack_lib::util_lib::db::Error as DBError;
 use libsigner::v0::messages::{
     MessageSlotID, SignerMessage, StateMachineUpdate as StateMachineUpdateMessage,
     StateMachineUpdateContent, StateMachineUpdateMinerState,
@@ -28,6 +26,8 @@ use stacks_common::codec::Error as CodecError;
 use stacks_common::types::chainstate::{ConsensusHash, StacksBlockId};
 use stacks_common::util::hash::Hash160;
 use stacks_common::{debug, info, warn};
+use stackslib::chainstate::burn::ConsensusHashExtensions;
+use stackslib::util_lib::db::Error as DBError;
 
 use crate::chainstate::v1::{SortitionMinerStatus, SortitionsView};
 use crate::chainstate::{

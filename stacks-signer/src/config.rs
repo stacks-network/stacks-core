@@ -20,9 +20,6 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use blockstack_lib::chainstate::stacks::boot::RewardSet;
-use blockstack_lib::chainstate::stacks::TransactionVersion;
-use blockstack_lib::net::connection::DEFAULT_BLOCK_PROPOSAL_MAX_AGE_SECS;
 use clarity::util::hash::to_hex;
 use libsigner::SignerEntries;
 use serde::Deserialize;
@@ -32,6 +29,9 @@ use stacks_common::address::{
 use stacks_common::consts::{CHAIN_ID_MAINNET, CHAIN_ID_SIGNET, CHAIN_ID_TESTNET};
 use stacks_common::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
 use stacks_common::util::hash::Hash160;
+use stackslib::chainstate::stacks::boot::RewardSet;
+use stackslib::chainstate::stacks::TransactionVersion;
+use stackslib::net::connection::DEFAULT_BLOCK_PROPOSAL_MAX_AGE_SECS;
 
 use crate::client::SignerSlotID;
 use crate::runloop::PoxGeometry;
@@ -133,7 +133,7 @@ impl Network {
 }
 
 /// Signer config mode (whether dry-run or real)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SignerConfigMode {
     /// Dry run operation: signer is not actually registered, the signer
     ///  will not submit stackerdb messages, etc.
@@ -158,7 +158,7 @@ impl std::fmt::Display for SignerConfigMode {
 }
 
 /// The Configuration info needed for an individual signer per reward cycle
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignerConfig {
     /// The reward cycle of the configuration
     pub reward_cycle: u64,

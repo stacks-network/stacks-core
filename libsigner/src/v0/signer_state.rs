@@ -15,11 +15,11 @@
 
 use std::collections::HashMap;
 
-use blockstack_lib::core::NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD;
 use clarity::types::chainstate::StacksAddress;
 use serde::{Deserialize, Serialize};
 use stacks_common::types::chainstate::{ConsensusHash, StacksBlockId};
 use stacks_common::util::hash::Hash160;
+use stackslib::core::NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD;
 
 use crate::v0::messages::{StateMachineUpdate, StateMachineUpdateMinerState};
 

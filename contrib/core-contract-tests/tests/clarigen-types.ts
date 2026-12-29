@@ -11823,6 +11823,12 @@ export const contracts = {
         args: [],
         outputs: { type: 'bool' },
       } as TypedAbiFunction<[], boolean>,
+      getVersion: {
+        name: 'get-version',
+        access: 'read_only',
+        args: [],
+        outputs: { type: 'uint128' },
+      } as TypedAbiFunction<[], bigint>,
       getWithdrawalLiability: {
         name: 'get-withdrawal-liability',
         access: 'read_only',
@@ -12239,6 +12245,11 @@ export const contracts = {
         type: 'uint128',
         access: 'constant',
       } as TypedAbiVariable<bigint>,
+      VERSION: {
+        name: 'VERSION',
+        type: 'uint128',
+        access: 'constant',
+      } as TypedAbiVariable<bigint>,
       adminCount: {
         name: 'admin-count',
         type: 'uint128',
@@ -12386,6 +12397,7 @@ export const contracts = {
         value: 1_009n,
       },
       MAX_BIPS: 10_000n,
+      VERSION: 2n,
       adminCount: 1n,
       earnedFees: 0n,
       feesBips: 0n,

@@ -19,8 +19,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use blockstack_lib::util_lib::db::Error as DBError;
 use stacks_common::{debug, info, warn};
+use stackslib::util_lib::db::Error as DBError;
 
 use crate::signerdb::{PruneParams, PruneStats, SignerDb, MAX_FORK_DEPTH};
 

@@ -1318,6 +1318,7 @@ impl<
                         .sortition_db
                         .evaluate_sortition(
                             self.chain_state_db.mainnet,
+                            &self.burnchain_blocks_db,
                             &header,
                             ops,
                             &self.burnchain,

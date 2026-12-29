@@ -9,7 +9,7 @@ pico-args = "0.5.0"
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
-stacks = { package = "stackslib", path = "../stackslib" }
+stackslib = { package = "stackslib", path = "../stackslib" }
 stacks-marf = { path = "../stacks-marf" }
 stx-genesis = { path = "../stx-genesis"}
 base64 = { workspace = true }
@@ -32,12 +32,12 @@ tikv-jemallocator = {workspace = true}
 
 [dev-dependencies]
 warp = { version = "0.4.3", default-features = false, features = ["server"] }
-tokio = "1.15"
+tokio = "1.54.1"
 reqwest = {workspace = true}
 clarity = { path = "../clarity", features = ["default", "testing"]}
 stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
 stacks-codec = { path = "../stacks-codec", features = ["testing"] }
-stacks = { package = "stackslib", path = "../stackslib", features = ["default", "testing"] }
+stackslib = { package = "stackslib", path = "../stackslib", features = ["default", "testing"] }
 stacks-signer = { path = "../stacks-signer", features = ["testing"] }
 stacks-inspect = { path = "../contrib/stacks-inspect", default-features = false }
 tracing = { workspace = true }
@@ -45,7 +45,7 @@ tracing-subscriber = { workspace = true }
 mutants = { workspace = true }
 tiny_http = { workspace = true }
 tempfile = { workspace = true, features = ["default"] }
-mockito = "1.5"
+mockito = "1.7.2"
 serial_test = "4.0.1"
 pinny = { workspace = true }
 madhouse = { workspace = true }
@@ -54,13 +54,13 @@ stdext = { workspace = true }
 testcontainers =  { version = "0.28.0", features = ["blocking"] }
 
 [features]
-monitoring_prom = ["stacks/monitoring_prom", "tiny_http"]
-slog_json = ["stacks/slog_json", "stacks-common/slog_json", "clarity/slog_json"]
+monitoring_prom = ["stackslib/monitoring_prom", "tiny_http"]
+slog_json = ["stackslib/slog_json", "stacks-common/slog_json", "clarity/slog_json"]
 prod-genesis-chainstate = []
 default = []
-testing = ["stacks-common/testing", "stacks/testing", "stacks-marf/testing", "clarity/testing"]
+testing = ["stacks-common/testing", "stackslib/testing", "stacks-marf/testing", "clarity/testing"]
 # Runtime benchmark controls (e.g. `/bench` RPCs)
-bench-hooks = ["stacks/bench-hooks"]
+bench-hooks = ["stackslib/bench-hooks"]
 
 [package.metadata.pinny]
 allowed = ["ci_skip", "t_cross"]

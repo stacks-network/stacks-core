@@ -27,31 +27,31 @@ use clarity::vm::types::StacksAddressExtensions;
 use clarity::vm::{analysis, ClarityName, ClarityVersion, ContractName, Value};
 use rusqlite::Connection;
 use serial_test::serial;
-use stacks::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
-use stacks::burnchains::{PoxConstants, Txid};
-use stacks::chainstate::burn::operations::{BlockstackOperationType, PreStxOp};
-use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
-use stacks::chainstate::stacks::db::{StacksBlockHeaderTypes, StacksHeaderInfo};
-use stacks::chainstate::stacks::events::{StacksBlockEventData, TransactionOrigin};
-use stacks::chainstate::stacks::{
+use stacks_common::bitvec::BitVec;
+use stacks_common::types::chainstate::{BurnchainHeaderHash, StacksBlockId};
+use stacks_common::types::StacksEpochId;
+use stackslib::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
+use stackslib::burnchains::{PoxConstants, Txid};
+use stackslib::chainstate::burn::operations::{BlockstackOperationType, PreStxOp};
+use stackslib::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader};
+use stackslib::chainstate::stacks::db::{StacksBlockHeaderTypes, StacksHeaderInfo};
+use stackslib::chainstate::stacks::events::{StacksBlockEventData, TransactionOrigin};
+use stackslib::chainstate::stacks::{
     SinglesigHashMode, SinglesigSpendingCondition, StacksBlock, StacksTransactionSigner,
     TenureChangeCause, TenureChangePayload, TokenTransferMemo, TransactionAnchorMode,
     TransactionAuth, TransactionContractCall, TransactionPayload, TransactionPostConditionMode,
     TransactionPublicKeyEncoding, TransactionSpendingCondition, TransactionVersion,
 };
-use stacks::core::test_util::{make_unsigned_tx, to_addr};
-use stacks::core::CHAIN_ID_TESTNET;
-use stacks::net::http::HttpRequestContents;
-use stacks::net::httpcore::{send_http_request, StacksHttpRequest};
-use stacks::types::chainstate::{
+use stackslib::core::test_util::{make_unsigned_tx, to_addr};
+use stackslib::core::CHAIN_ID_TESTNET;
+use stackslib::net::http::HttpRequestContents;
+use stackslib::net::httpcore::{send_http_request, StacksHttpRequest};
+use stackslib::types::chainstate::{
     BlockHeaderHash, StacksAddress, StacksPrivateKey, StacksPublicKey,
 };
-use stacks::types::net::PeerHost;
-use stacks::util::hash::{Hash160, Sha512Trunc256Sum};
-use stacks::util::secp256k1::MessageSignature;
-use stacks_common::bitvec::BitVec;
-use stacks_common::types::chainstate::{BurnchainHeaderHash, StacksBlockId};
-use stacks_common::types::StacksEpochId;
+use stackslib::types::net::PeerHost;
+use stackslib::util::hash::{Hash160, Sha512Trunc256Sum};
+use stackslib::util::secp256k1::MessageSignature;
 use tempfile::tempdir;
 use tiny_http::{Method, Response, Server, StatusCode};
 

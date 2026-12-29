@@ -17,16 +17,16 @@ use std::time::Duration;
 
 use clarity::vm::types::PrincipalData;
 use libsigner::v0::messages::RejectCode;
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::stacks::TenureChangeCause;
-use stacks::core::test_util::{make_stacks_transfer_serialized, to_addr};
-use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
-use stacks::util::secp256k1::Secp256k1PrivateKey;
 use stacks_signer::v0::tests::{
     TEST_IGNORE_ALL_BLOCK_PROPOSALS, TEST_REJECT_ALL_BLOCK_PROPOSAL,
     TEST_SIGNERS_INSERT_BLOCK_PROPOSAL_WITHOUT_PROCESSING,
 };
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::stacks::TenureChangeCause;
+use stackslib::core::test_util::{make_stacks_transfer_serialized, to_addr};
+use stackslib::types::chainstate::{StacksAddress, StacksPublicKey};
+use stackslib::util::secp256k1::Secp256k1PrivateKey;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{fmt, EnvFilter};
 

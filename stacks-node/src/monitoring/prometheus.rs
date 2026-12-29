@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
-use stacks::prometheus::{gather, opts, register_int_gauge, Encoder, IntGauge, TextEncoder};
 use stacks_common::monitoring::build_info_labels;
+use stackslib::prometheus::{gather, opts, register_int_gauge, Encoder, IntGauge, TextEncoder};
 use tiny_http::{Header, Request, Response, Server};
 
 use super::MonitoringError;

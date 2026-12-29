@@ -16,10 +16,6 @@
 use std::io::{self, Read};
 use std::path::PathBuf;
 
-use blockstack_lib::chainstate::stacks::address::PoxAddress;
-use blockstack_lib::util_lib::signed_structured_data::{
-    make_structured_data_domain, structured_data_message_hash,
-};
 use clap::{ArgAction, Parser};
 use clarity::consts::CHAIN_ID_MAINNET;
 use clarity::types::chainstate::StacksPublicKey;
@@ -37,6 +33,10 @@ use stacks_common::address::{
 };
 use stacks_common::define_u8_enum;
 use stacks_common::types::chainstate::StacksPrivateKey;
+use stackslib::chainstate::stacks::address::PoxAddress;
+use stackslib::util_lib::signed_structured_data::{
+    make_structured_data_domain, structured_data_message_hash,
+};
 
 extern crate alloc;
 
@@ -344,12 +344,12 @@ fn parse_data(data: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use blockstack_lib::chainstate::stacks::address::{PoxAddressType20, PoxAddressType32};
-    use blockstack_lib::util_lib::signed_structured_data::pox4::{
-        make_pox_4_signer_key_message_hash, Pox4SignatureTopic,
-    };
     use clarity::consts::CHAIN_ID_TESTNET;
     use clarity::util::hash::Sha256Sum;
+    use stackslib::chainstate::stacks::address::{PoxAddressType20, PoxAddressType32};
+    use stackslib::util_lib::signed_structured_data::pox4::{
+        make_pox_4_signer_key_message_hash, Pox4SignatureTopic,
+    };
 
     use super::*;
 

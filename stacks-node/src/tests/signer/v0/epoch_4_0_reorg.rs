@@ -27,12 +27,12 @@ use std::time::Duration;
 
 use clarity::vm::types::QualifiedContractIdentifier;
 use clarity::vm::ContractName;
-use stacks::chainstate::stacks::boot::POX_5_NAME;
-use stacks::core::StacksEpochId;
-use stacks::types::chainstate::{StacksAddress, StacksPrivateKey};
-use stacks::util::secp256k1::Secp256k1PublicKey;
-use stacks::util_lib::boot::boot_code_id;
 use stacks_signer::v0::SpawnedSigner;
+use stackslib::chainstate::stacks::boot::POX_5_NAME;
+use stackslib::core::StacksEpochId;
+use stackslib::types::chainstate::{StacksAddress, StacksPrivateKey};
+use stackslib::util::secp256k1::Secp256k1PublicKey;
+use stackslib::util_lib::boot::boot_code_id;
 
 use super::{contract_source_exists, SbtcRegistryStub, SignerTest};
 use crate::nakamoto_node::miner::{fault_injection_stall_miner, fault_injection_unstall_miner};

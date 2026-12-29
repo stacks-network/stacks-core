@@ -1,1 +1,0 @@
-Fixed signers counting their own weight twice when finding the time at which 70% of the signer weight had seen a burn block, which could start a silent sortition winner's inactivity timeout a few seconds early.

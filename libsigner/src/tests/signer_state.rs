@@ -14,9 +14,9 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::collections::HashMap;
 
-use blockstack_lib::core::NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD;
 use clarity::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId, StacksPublicKey};
 use clarity::util::hash::Hash160;
+use stackslib::core::NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD;
 
 use crate::v0::messages::{
     StateMachineUpdate as StateMachineUpdateMessage, StateMachineUpdateContent,

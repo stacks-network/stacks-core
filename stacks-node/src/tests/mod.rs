@@ -20,18 +20,18 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use neon_integrations::test_observer::EVENT_OBSERVER_PORT;
 use rand::Rng;
-use stacks::chainstate::burn::ConsensusHash;
-use stacks::chainstate::stacks::{
-    StacksPrivateKey, StacksPublicKey, StacksTransaction, TransactionPayload,
-};
-#[cfg(any(test, feature = "testing"))]
-use stacks::core::test_util::{make_contract_publish, to_addr};
-use stacks::core::{StacksEpoch, StacksEpochExtension, StacksEpochId};
 use stacks_common::address::AddressHashMode;
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::BlockHeaderHash;
 use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::hash::{hex_bytes, to_hex};
+use stackslib::chainstate::burn::ConsensusHash;
+use stackslib::chainstate::stacks::{
+    StacksPrivateKey, StacksPublicKey, StacksTransaction, TransactionPayload,
+};
+#[cfg(any(test, feature = "testing"))]
+use stackslib::core::test_util::{make_contract_publish, to_addr};
+use stackslib::core::{StacksEpoch, StacksEpochExtension, StacksEpochId};
 
 use super::neon_node::{BlockMinerThread, TipCandidate};
 use super::Config;

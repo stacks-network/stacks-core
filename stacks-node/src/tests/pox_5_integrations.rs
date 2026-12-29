@@ -26,18 +26,18 @@ use std::{env, slice, thread};
 
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
 use clarity::vm::{ClarityName, Value};
-use stacks::chainstate::nakamoto::test_signers::TestSigners;
-use stacks::chainstate::stacks::{
-    FungibleConditionCode, PostConditionPrincipal, PoxConditionCode, TransactionPostCondition,
-    TransactionPostConditionMode,
-};
-use stacks::core::test_util::{make_contract_call, make_contract_call_with_post_conditions};
-use stacks::core::StacksEpochId;
-use stacks::util::hash::hex_bytes;
-use stacks::util_lib::boot::boot_code_id;
 use stacks_common::consts::CHAIN_ID_TESTNET;
 use stacks_common::types::chainstate::{StacksAddress, StacksPublicKey};
 use stacks_common::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
+use stackslib::chainstate::nakamoto::test_signers::TestSigners;
+use stackslib::chainstate::stacks::{
+    FungibleConditionCode, PostConditionPrincipal, PoxConditionCode, TransactionPostCondition,
+    TransactionPostConditionMode,
+};
+use stackslib::core::test_util::{make_contract_call, make_contract_call_with_post_conditions};
+use stackslib::core::StacksEpochId;
+use stackslib::util::hash::hex_bytes;
+use stackslib::util_lib::boot::boot_code_id;
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
 use crate::neon::Counters;
@@ -184,7 +184,7 @@ fn check_pox_5_stake_lifecycle() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -531,7 +531,7 @@ fn check_pox_5_register_for_bond_lifecycle() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -930,7 +930,7 @@ fn check_pox_5_register_for_second_bond_no_downtime() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -1583,7 +1583,7 @@ fn check_pox_5_register_for_bond_l1_lockup_lifecycle() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -1732,9 +1732,9 @@ fn check_pox_5_register_for_bond_l1_lockup_lifecycle() {
     let mut witness_script_hash = [0u8; 32];
     witness_script_hash.copy_from_slice(&expected_script_buff[2..]);
 
-    let p2wsh_addr = stacks::burnchains::bitcoin::address::BitcoinAddress::Segwit(
-        stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WSH(
-            stacks::burnchains::bitcoin::BitcoinNetworkType::Regtest,
+    let p2wsh_addr = stackslib::burnchains::bitcoin::address::BitcoinAddress::Segwit(
+        stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WSH(
+            stackslib::burnchains::bitcoin::BitcoinNetworkType::Regtest,
             witness_script_hash,
         ),
     );
@@ -2201,8 +2201,8 @@ fn check_pox_5_register_for_bond_l1_lockup_lifecycle() {
         )
         .expect("getnewaddress for sweep destination");
     let sweep_dest_hash20 = match &sweep_dest_addr {
-        stacks::burnchains::bitcoin::address::BitcoinAddress::Segwit(
-            stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WPKH(_, h),
+        stackslib::burnchains::bitcoin::address::BitcoinAddress::Segwit(
+            stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WPKH(_, h),
         ) => *h,
         other => panic!("expected P2WPKH bech32 sweep address, got {other:?}"),
     };
@@ -2262,7 +2262,7 @@ fn check_pox_5_register_for_bond_l1_lockup_lifecycle() {
                 },
             ],
             output: vec![
-                stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::to_p2wpkh_tx_out(
+                stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::to_p2wpkh_tx_out(
                     &sweep_dest_hash20,
                     sweep_value,
                 ),
@@ -2572,7 +2572,7 @@ fn check_pox_5_register_for_bond_l1_early_unlock_lifecycle() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -2737,9 +2737,9 @@ fn check_pox_5_register_for_bond_l1_early_unlock_lifecycle() {
     let mut witness_script_hash = [0u8; 32];
     witness_script_hash.copy_from_slice(&expected_script_buff[2..]);
 
-    let p2wsh_addr = stacks::burnchains::bitcoin::address::BitcoinAddress::Segwit(
-        stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WSH(
-            stacks::burnchains::bitcoin::BitcoinNetworkType::Regtest,
+    let p2wsh_addr = stackslib::burnchains::bitcoin::address::BitcoinAddress::Segwit(
+        stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WSH(
+            stackslib::burnchains::bitcoin::BitcoinNetworkType::Regtest,
             witness_script_hash,
         ),
     );
@@ -3053,8 +3053,8 @@ fn check_pox_5_register_for_bond_l1_early_unlock_lifecycle() {
         )
         .expect("getnewaddress for sweep destination");
     let sweep_dest_hash20 = match &sweep_dest_addr {
-        stacks::burnchains::bitcoin::address::BitcoinAddress::Segwit(
-            stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WPKH(_, h),
+        stackslib::burnchains::bitcoin::address::BitcoinAddress::Segwit(
+            stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::P2WPKH(_, h),
         ) => *h,
         other => panic!("expected P2WPKH bech32 sweep address, got {other:?}"),
     };
@@ -3117,7 +3117,7 @@ fn check_pox_5_register_for_bond_l1_early_unlock_lifecycle() {
                     },
                 ],
                 output: vec![
-                    stacks::burnchains::bitcoin::address::SegwitBitcoinAddress::to_p2wpkh_tx_out(
+                    stackslib::burnchains::bitcoin::address::SegwitBitcoinAddress::to_p2wpkh_tx_out(
                         &sweep_dest_hash20,
                         sweep_value,
                     ),
@@ -3790,7 +3790,7 @@ fn check_with_stacking_allowances_stake() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -4289,7 +4289,7 @@ fn check_with_stacking_allowances_register_for_bond() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -4821,7 +4821,7 @@ fn check_with_pox_allowances() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,
@@ -5100,7 +5100,7 @@ fn check_transaction_post_conditions() {
     ));
     let auth_id: u128 = 1;
     let signer_grant_sig =
-        stacks::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
+        stackslib::util_lib::signed_structured_data::pox5::make_pox_5_signer_grant_signature(
             &test_signer_principal,
             auth_id,
             naka_conf.burnchain.chain_id,

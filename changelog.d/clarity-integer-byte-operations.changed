@@ -1,1 +1,0 @@
-Hash integers directly from their little-endian bytes and copy integer conversion inputs in one operation.

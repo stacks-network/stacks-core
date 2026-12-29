@@ -19,21 +19,23 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::{cmp, thread};
 
-use stacks::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
-use stacks::burnchains::{Burnchain, Error as burnchain_error};
-use stacks::chainstate::burn::db::sortdb::SortitionDB;
-use stacks::chainstate::burn::BlockSnapshot;
-use stacks::chainstate::coordinator::comm::{CoordinatorChannels, CoordinatorReceivers};
-use stacks::chainstate::coordinator::{
-    ChainsCoordinator, ChainsCoordinatorConfig, CoordinatorCommunication,
-};
-use stacks::chainstate::stacks::db::{ChainStateBootData, StacksChainState};
-use stacks::chainstate::stacks::miner::{signal_mining_blocked, signal_mining_ready, MinerStatus};
-use stacks::core::StacksEpochId;
-use stacks::net::atlas::{AtlasConfig, AtlasDB, Attachment};
 use stacks_common::types::PublicKey;
 use stacks_common::util::hash::Hash160;
 use stacks_common::util::{get_epoch_time_secs, sleep_ms};
+use stackslib::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressType};
+use stackslib::burnchains::{Burnchain, Error as burnchain_error};
+use stackslib::chainstate::burn::db::sortdb::SortitionDB;
+use stackslib::chainstate::burn::BlockSnapshot;
+use stackslib::chainstate::coordinator::comm::{CoordinatorChannels, CoordinatorReceivers};
+use stackslib::chainstate::coordinator::{
+    ChainsCoordinator, ChainsCoordinatorConfig, CoordinatorCommunication,
+};
+use stackslib::chainstate::stacks::db::{ChainStateBootData, StacksChainState};
+use stackslib::chainstate::stacks::miner::{
+    signal_mining_blocked, signal_mining_ready, MinerStatus,
+};
+use stackslib::core::StacksEpochId;
+use stackslib::net::atlas::{AtlasConfig, AtlasDB, Attachment};
 use stx_genesis::GenesisData;
 
 use crate::genesis::{

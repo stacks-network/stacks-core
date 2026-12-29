@@ -15,14 +15,14 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use blockstack_lib::chainstate::nakamoto::NakamotoBlock;
-use blockstack_lib::chainstate::stacks::TenureChangePayload;
-use blockstack_lib::net::api::getsortition::SortitionInfo;
 use libsigner::v0::messages::RejectReason;
 use stacks_common::types::chainstate::ConsensusHash;
 use stacks_common::util::get_epoch_time_secs;
 use stacks_common::util::hash::Hash160;
 use stacks_common::{info, warn};
+use stackslib::chainstate::nakamoto::NakamotoBlock;
+use stackslib::chainstate::stacks::TenureChangePayload;
+use stackslib::net::api::getsortition::SortitionInfo;
 
 use crate::chainstate::{ProposalEvalConfig, SignerChainstateError, SortitionData};
 use crate::client::{ClientError, CurrentAndLastSortition, StacksClient};

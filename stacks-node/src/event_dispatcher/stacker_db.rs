@@ -18,8 +18,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 
 use clarity::vm::types::QualifiedContractIdentifier;
-use stacks::chainstate::stacks::boot::SIGNERS_NAME;
-use stacks::chainstate::stacks::events::StackerDBChunksEvent;
+use stackslib::chainstate::stacks::boot::SIGNERS_NAME;
+use stackslib::chainstate::stacks::events::StackerDBChunksEvent;
 
 /// This struct receives StackerDB event callbacks without registering
 /// over the JSON/RPC interface.
