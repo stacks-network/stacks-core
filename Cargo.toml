@@ -56,7 +56,7 @@ serde_json = { version = "1.0.157", features = ["arbitrary_precision", "unbounde
 slog = { version = "2.8.2", features = ["max_level_trace"] }
 thiserror = "2.0.21"
 tikv-jemallocator = "0.5.4"
-tiny_http = "0.12.0"
+tiny_http = "0.12.2"
 toml = { version = "1.1.2", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
