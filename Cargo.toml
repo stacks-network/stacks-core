@@ -66,9 +66,13 @@ winapi = "0.3.9"
 
 # Cryptographic dependencies (hashing and signatures, used by consensus code)
 ed25519-dalek = { version = "3.0.0", default-features = false }
+# Pinned exactly: its accept/reject rules become consensus rules. Bump only with a reviewed
+# diff of the crate and a replay of the ML-DSA test vectors in stacks-common.
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 ripemd = { version = "0.1.3", default-features = false }
 secp256k1 = { version = "0.24.3", default-features = false }
 sha2 = "0.10.8"
+zeroize = { version = "1.8.1", default-features = false }
 
 # Procedural macro dependencies
 darling = { version = "0.24.1", default-features = false, features = ["suggestions"] }
@@ -81,6 +85,7 @@ criterion = { version = "0.8.2", default-features = false, features = ["html_rep
 
 # Test-only dependencies
 assert-json-diff = "2.0.2"
+aws-lc-rs = "=1.20.0"
 madhouse = { git = "https://github.com/stacks-network/madhouse-rs.git", rev = "f83f8ea649182c40b9dbd1b90f8de86261b91fe7" } # v0.2.1
 mutants = "0.0.3"
 pinny = { git = "https://github.com/stx-labs/pinny-rs.git", rev = "3bea6ff21de328abbfd17b0c0104dfc2aba6be49" }
