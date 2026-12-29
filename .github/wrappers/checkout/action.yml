@@ -90,16 +90,91 @@ inputs:
 outputs:
   ref:
     description: 'The branch, tag or SHA that was checked out'
-    value: ${{ steps.checkout.outputs.ref }}
+    value: ${{ steps.checkout-3.outputs.ref || steps.checkout-2.outputs.ref || steps.checkout.outputs.ref }}
   commit:
     description: 'The commit SHA that was checked out'
-    value: ${{ steps.checkout.outputs.commit }}
+    value: ${{ steps.checkout-3.outputs.commit || steps.checkout-2.outputs.commit || steps.checkout.outputs.commit }}
 
 runs:
   using: 'composite'
   steps:
+    # The checkout is attempted up to 3 times. actions/checkout retries its
+    # initial fetch, but not the lazy blob fetch a sparse/partial checkout
+    # performs afterwards ("could not fetch <sha> from promisor remote"), so a
+    # transient network failure there would otherwise fail the whole job.
     - name: Run Checkout
       id: checkout
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Wait Before Checkout Retry (1)
+      if: steps.checkout.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Checkout retry::Checkout attempt 1 of 3 failed; retrying in 15s"
+        sleep 15
+
+    - name: Run Checkout (Retry 1)
+      id: checkout-2
+      if: steps.checkout.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repository }}
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        ssh-key: ${{ inputs.ssh-key }}
+        ssh-known-hosts: ${{ inputs.ssh-known-hosts }}
+        ssh-strict: ${{ inputs.ssh-strict }}
+        ssh-user: ${{ inputs.ssh-user }}
+        persist-credentials: ${{ inputs.persist-credentials }}
+        path: ${{ inputs.path }}
+        clean: ${{ inputs.clean }}
+        filter: ${{ inputs.filter }}
+        sparse-checkout: ${{ inputs.sparse-checkout }}
+        sparse-checkout-cone-mode: ${{ inputs.sparse-checkout-cone-mode }}
+        fetch-depth: ${{ inputs.fetch-depth }}
+        fetch-tags: ${{ inputs.fetch-tags }}
+        show-progress: ${{ inputs.show-progress }}
+        lfs: ${{ inputs.lfs }}
+        submodules: ${{ inputs.submodules }}
+        set-safe-directory: ${{ inputs.set-safe-directory }}
+        github-server-url: ${{ inputs.github-server-url }}
+        allow-unsafe-pr-checkout: ${{ inputs.allow-unsafe-pr-checkout }}
+
+    - name: Wait Before Checkout Retry (2)
+      if: steps.checkout-2.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Checkout retry::Checkout attempt 2 of 3 failed; retrying in 45s"
+        sleep 45
+
+    # Final attempt: a failure here fails the job
+    - name: Run Checkout (Retry 2)
+      id: checkout-3
+      if: steps.checkout-2.outcome == 'failure'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: ${{ inputs.repository }}

@@ -45,13 +45,41 @@ inputs:
 outputs:
   download-path:
     description: 'Path of artifact download'
-    value: ${{ steps.download-artifact.outputs.download-path }}
+    value: ${{ steps.download-artifact-2.outputs.download-path || steps.download-artifact.outputs.download-path }}
 
 runs:
   using: 'composite'
   steps:
+    # The download is attempted twice, so that a transient network failure
+    # does not fail the whole job.
+    # The two attempts must pass the same inputs: change them together.
     - name: Download Artifact
       id: download-artifact
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+        skip-decompress: ${{ inputs.skip-decompress }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+
+    - name: Wait Before Download Retry
+      if: steps.download-artifact.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning title=Download retry::Downloading the artifact failed; retrying in 15s"
+        sleep 15
+
+    # Final attempt: a failure here fails the step that uses this action
+    - name: Download Artifact (Retry)
+      id: download-artifact-2
+      if: steps.download-artifact.outcome == 'failure'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ inputs.name }}

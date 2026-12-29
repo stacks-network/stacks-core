@@ -151,7 +151,7 @@ jobs:
         with:
           name: baseline-node-${{ matrix.baseline.version }}
           path: baseline-node/stacks-node
-          retention-days: 1
+          retention-days: 7
 
   # Build the code under test's stacks-node and stacks-signer with the
   # `testing` feature, as subprocess binaries for the scenario jobs. Only
@@ -197,7 +197,7 @@ jobs:
           name: cross-version-bins
           path: cross-version-bins.tar.gz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # Every scenario uses fixed ports, so each one gets its own job
   generate-tests:
