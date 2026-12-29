@@ -13,11 +13,12 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # The download is attempted twice, then fails with an explicit message.
-    # The usual cause of a persistent failure is an expired artifact: "Re-run
-    # failed jobs" does not re-run the (successful) job that created the
-    # archive, so it only works while the artifact is still retained (see
-    # `retention-days` in the create path below).
+    # The download wrapper retries a failed download once; if that fails too,
+    # report it with an explicit message. The usual cause of a persistent
+    # failure is an expired artifact: "Re-run failed jobs" does not re-run the
+    # (successful) job that created the archive, so it only works while the
+    # artifact is still retained (see `retention-days` in the create path
+    # below).
     - name: Restore Nextest Archive Artifact
       id: restore
       if: |
@@ -27,29 +28,10 @@ runs:
       with:
         name: "nextest-archive"
 
-    - name: Wait Before Restore Retry
-      if: |
-        inputs.action == 'restore' &&
-        steps.restore.outcome == 'failure'
-      shell: bash
-      run: |
-        echo "::warning title=Nextest archive retry::Downloading the nextest-archive artifact failed; retrying in 15s"
-        sleep 15
-
-    - name: Restore Nextest Archive Artifact (Retry)
-      id: restore-2
-      if: |
-        inputs.action == 'restore' &&
-        steps.restore.outcome == 'failure'
-      continue-on-error: true
-      uses: ./.github/wrappers/download-artifact
-      with:
-        name: "nextest-archive"
-
     - name: Report Missing Nextest Archive Artifact
       if: |
         inputs.action == 'restore' &&
-        steps.restore-2.outcome == 'failure'
+        steps.restore.outcome == 'failure'
       shell: bash
       run: |
         echo "::error title=Nextest archive unavailable::Could not download the 'nextest-archive' artifact. If this is a re-run of failed jobs, the artifact has most likely expired (it is kept for 7 days): use 'Re-run all jobs' (or push a new commit) so the archive is rebuilt."
